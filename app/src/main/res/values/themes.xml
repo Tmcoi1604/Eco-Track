@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.EnergyTracking" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="colorPrimary">#0D8A68</item>
+        <item name="colorPrimaryContainer">#D8F7EB</item>
+        <item name="android:statusBarColor">#F4F7F6</item>
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
+</resources>

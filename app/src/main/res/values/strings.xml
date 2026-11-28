@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Eco Track</string>
+    <string name="channel_name">Theo dõi vị trí</string>
+    <string name="channel_description">Duy trì vị trí và truyền dữ liệu liên tục</string>
+    <string name="start_tracking">Bắt đầu theo dõi</string>
+    <string name="stop_tracking">Dừng theo dõi</string>
+</resources>
