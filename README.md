@@ -41,7 +41,7 @@ Các cơ chế tối ưu khác:
 ## 4. Yêu cầu môi trường
 
 - Windows 10/11.
-- Android Studio phiên bản hỗ trợ Android Gradle Plugin (AGP) 9.5.
+- Android Studio phiên bản hỗ trợ Android Gradle Plugin (AGP) 9.4.0.
 - JDK 27 để chạy Gradle.
 - Mã Java/Kotlin được biên dịch ở mức tương thích JVM 17 để chạy trên Android.
 - Android SDK API 35.
