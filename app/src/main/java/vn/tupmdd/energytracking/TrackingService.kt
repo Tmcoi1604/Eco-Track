@@ -29,6 +29,10 @@ class TrackingService : Service(), LocationListener {
         const val EXTRA_BATCHES = "batches"
         const val EXTRA_QUEUE = "queue"
         const val EXTRA_INTERVAL = "interval"
+        const val EXTRA_SERVER_STATUS = "server_status"
+        const val PREF_BATCHES = "sent_batches"
+        const val PREF_QUEUE = "queued_locations"
+        const val PREF_INTERVAL = "tracking_interval"
         const val CHANNEL_ID = "eco_track_channel"
         const val NOTIFICATION_ID = 1001
     }
@@ -78,7 +82,6 @@ class TrackingService : Service(), LocationListener {
 
         startForeground(NOTIFICATION_ID, createNotification("Đang theo dõi vị trí"))
         restartLocationUpdates()
-        broadcastStatus("Đang theo dõi")
         return START_STICKY
     }
 
@@ -116,19 +119,42 @@ class TrackingService : Service(), LocationListener {
         }
 
         val providers = listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
-        providers.forEach { provider ->
-            if (locationManager.isProviderEnabled(provider)) {
-                try {
-                    locationManager.requestLocationUpdates(
-                        provider,
-                        intervalSeconds * 1000,
-                        minDistance,
-                        this
-                    )
-                } catch (_: SecurityException) {
-                }
+        val enabledProviders = providers.filter { locationManager.isProviderEnabled(it) }
+        enabledProviders.forEach { provider ->
+            try {
+                locationManager.requestLocationUpdates(
+                    provider,
+                    intervalSeconds * 1000,
+                    minDistance,
+                    this
+                )
+            } catch (_: SecurityException) {
+                broadcastStatus("Không có quyền truy cập vị trí")
             }
         }
+
+        val lastKnownLocation = enabledProviders.mapNotNull { provider ->
+            try {
+                locationManager.getLastKnownLocation(provider)
+            } catch (_: SecurityException) {
+                null
+            }
+        }.maxByOrNull { it.time }
+        if (lastKnownLocation != null) {
+            broadcastLocation(lastKnownLocation, "Vị trí gần nhất")
+        } else if (enabledProviders.isEmpty()) {
+            broadcastLocationText("Hãy bật dịch vụ vị trí trên điện thoại")
+        } else {
+            broadcastLocationText("Đang chờ tín hiệu GPS hoặc mạng...")
+        }
+
+        broadcastStatus(
+            when {
+                isPaused -> "Đang tạm dừng ở mức pin yếu"
+                enabledProviders.isEmpty() -> "Hãy bật GPS/vị trí trên điện thoại"
+                else -> "Đang chờ tín hiệu vị trí"
+            }
+        )
         broadcastStats(intervalSeconds)
     }
 
@@ -144,12 +170,7 @@ class TrackingService : Service(), LocationListener {
             System.currentTimeMillis()
         )
 
-        val update = Intent(ACTION_UPDATE).apply {
-            putExtra(EXTRA_LOCATION,
-                "Vĩ độ: %.5f\nKinh độ: %.5f\nĐộ chính xác: %.1f m"
-                    .format(location.latitude, location.longitude, location.accuracy))
-        }
-        sendBroadcast(update)
+        broadcastLocation(location, "Vị trí hiện tại")
 
         val now = System.currentTimeMillis()
         if (now - lastSendCheck >= 10_000) {
@@ -174,30 +195,48 @@ class TrackingService : Service(), LocationListener {
             }
 
             val url = prefs.getString("server_url", "")?.trim().orEmpty()
-            if (url.isBlank() || database.count() == 0) {
+            if (url.isBlank()) {
+                broadcastServerStatus("Hãy nhập URL máy chủ")
+                broadcastStats(currentInterval(mode, percent))
+                return@thread
+            }
+            if (database.count() == 0) {
+                broadcastServerStatus("Chưa có mẫu vị trí để gửi")
                 broadcastStats(currentInterval(mode, percent))
                 return@thread
             }
 
             val (json, ids) = database.takeBatch(batchSize)
-            if (ids.isEmpty()) return@thread
+            if (ids.isEmpty()) {
+                broadcastStats(currentInterval(mode, percent))
+                return@thread
+            }
 
             try {
                 val connection = URL(url).openConnection() as HttpURLConnection
-                connection.requestMethod = "POST"
-                connection.doOutput = true
-                connection.connectTimeout = 8_000
-                connection.readTimeout = 8_000
-                connection.setRequestProperty("Content-Type", "application/json")
-                connection.outputStream.use { it.write(json.toString().toByteArray(Charsets.UTF_8)) }
-                val success = connection.responseCode in 200..299
-                if (success) {
-                    database.deleteIds(ids)
-                    sentBatches++
+                try {
+                    connection.requestMethod = "POST"
+                    connection.doOutput = true
+                    connection.connectTimeout = 8_000
+                    connection.readTimeout = 8_000
+                    connection.setRequestProperty("Content-Type", "application/json")
+                    connection.outputStream.use {
+                        it.write(json.toString().toByteArray(Charsets.UTF_8))
+                    }
+                    val responseCode = connection.responseCode
+                    if (responseCode in 200..299) {
+                        database.deleteIds(ids)
+                        sentBatches++
+                        broadcastServerStatus("Đã gửi ${ids.size} mẫu lên máy chủ")
+                    } else {
+                        broadcastServerStatus("Máy chủ trả về lỗi HTTP $responseCode")
+                    }
+                } finally {
+                    connection.disconnect()
                 }
-                connection.disconnect()
-            } catch (_: Exception) {
-                // SQLite keeps failed samples for the next upload attempt.
+            } catch (exception: Exception) {
+                val reason = exception.localizedMessage ?: exception.javaClass.simpleName
+                broadcastServerStatus("Gửi thất bại: $reason")
             }
             broadcastStats(currentInterval(mode, percent))
         }
@@ -211,18 +250,48 @@ class TrackingService : Service(), LocationListener {
         }
 
     private fun broadcastStats(intervalSeconds: Long) {
-        val update = Intent(ACTION_UPDATE).apply {
+        val queueCount = database.count()
+        getSharedPreferences("eco_track", MODE_PRIVATE).edit()
+            .putInt(PREF_INTERVAL, intervalSeconds.toInt())
+            .putInt(PREF_BATCHES, sentBatches)
+            .putInt(PREF_QUEUE, queueCount)
+            .apply()
+
+        val update = Intent(ACTION_UPDATE).setPackage(packageName).apply {
             putExtra(EXTRA_BATCHES, sentBatches)
-            putExtra(EXTRA_QUEUE, database.count())
+            putExtra(EXTRA_QUEUE, queueCount)
             putExtra(EXTRA_INTERVAL, intervalSeconds)
         }
         sendBroadcast(update)
     }
 
     private fun broadcastStatus(status: String) {
-        val update = Intent(ACTION_UPDATE).apply { putExtra(EXTRA_STATUS, status) }
+        val update = Intent(ACTION_UPDATE).setPackage(packageName).apply {
+            putExtra(EXTRA_STATUS, status)
+        }
         sendBroadcast(update)
         updateNotification(status)
+    }
+
+    private fun broadcastServerStatus(status: String) {
+        val update = Intent(ACTION_UPDATE).setPackage(packageName).apply {
+            putExtra(EXTRA_SERVER_STATUS, status)
+        }
+        sendBroadcast(update)
+    }
+
+    private fun broadcastLocation(location: Location, label: String) {
+        broadcastLocationText(
+            "$label\nVĩ độ: %.5f\nKinh độ: %.5f\nĐộ chính xác: %.1f m"
+                .format(location.latitude, location.longitude, location.accuracy)
+        )
+    }
+
+    private fun broadcastLocationText(text: String) {
+        val update = Intent(ACTION_UPDATE).setPackage(packageName).apply {
+            putExtra(EXTRA_LOCATION, text)
+        }
+        sendBroadcast(update)
     }
 
     private fun stopTracking() {

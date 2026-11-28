@@ -1,9 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.EnergyTracking" parent="Theme.Material3.DayNight.NoActionBar">
+    <style name="Theme.EnergyTracking" parent="Theme.Material3.Light.NoActionBar">
         <item name="colorPrimary">#0D8A68</item>
         <item name="colorPrimaryContainer">#D8F7EB</item>
+        <item name="colorOnPrimary">#FFFFFF</item>
+        <item name="colorSurface">#FFFFFF</item>
+        <item name="colorOnSurface">#10251F</item>
+        <item name="android:colorBackground">#F4F7F6</item>
         <item name="android:statusBarColor">#F4F7F6</item>
         <item name="android:windowLightStatusBar">true</item>
+        <item name="android:navigationBarColor">#F4F7F6</item>
+        <item name="android:windowLightNavigationBar">true</item>
     </style>
 </resources>

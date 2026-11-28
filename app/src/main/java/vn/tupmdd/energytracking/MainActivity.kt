@@ -5,6 +5,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.os.BatteryManager
 import android.os.Build
@@ -19,6 +20,16 @@ import com.google.android.material.textfield.TextInputEditText
 
 class MainActivity : AppCompatActivity() {
     private var isTracking = false
+
+    private val statsPreferenceListener =
+        SharedPreferences.OnSharedPreferenceChangeListener { prefs, key ->
+            if (key == TrackingService.PREF_INTERVAL ||
+                key == TrackingService.PREF_BATCHES ||
+                key == TrackingService.PREF_QUEUE
+            ) {
+                renderStats(prefs)
+            }
+        }
 
     private val permissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
@@ -40,12 +51,14 @@ class MainActivity : AppCompatActivity() {
             intent.getStringExtra(TrackingService.EXTRA_LOCATION)?.let {
                 findViewById<TextView>(R.id.locationText).text = it
             }
+            intent.getStringExtra(TrackingService.EXTRA_SERVER_STATUS)?.let {
+                findViewById<TextView>(R.id.serverStatusText).text = it
+            }
             val batches = intent.getIntExtra(TrackingService.EXTRA_BATCHES, -1)
             val queue = intent.getIntExtra(TrackingService.EXTRA_QUEUE, -1)
             val interval = intent.getIntExtra(TrackingService.EXTRA_INTERVAL, -1)
-            if (batches >= 0) {
-                findViewById<TextView>(R.id.statsText).text =
-                    "Chu kỳ: $interval giây\nĐã gửi: $batches batch\nHàng đợi: $queue mẫu"
+            if (batches >= 0 && queue >= 0 && interval >= 0) {
+                showStats(interval.toLong(), batches, queue)
             }
         }
     }
@@ -91,10 +104,15 @@ class MainActivity : AppCompatActivity() {
         } else {
             registerReceiver(updateReceiver, filter)
         }
+        val prefs = getSharedPreferences("eco_track", MODE_PRIVATE)
+        prefs.registerOnSharedPreferenceChangeListener(statsPreferenceListener)
+        renderStats(prefs)
     }
 
     override fun onStop() {
         super.onStop()
+        getSharedPreferences("eco_track", MODE_PRIVATE)
+            .unregisterOnSharedPreferenceChangeListener(statsPreferenceListener)
         try {
             unregisterReceiver(updateReceiver)
         } catch (_: IllegalArgumentException) {
@@ -131,7 +149,17 @@ class MainActivity : AppCompatActivity() {
 
     private fun startTracking() {
         isTracking = true
-        findViewById<TextView>(R.id.statusText).text = "Đang theo dõi"
+        findViewById<TextView>(R.id.statusText).text = "Đang khởi động dịch vụ..."
+        findViewById<TextView>(R.id.locationText).text = "Đang chờ tín hiệu GPS/mạng..."
+        val serverUrl = findViewById<TextInputEditText>(R.id.serverUrl).text?.toString().orEmpty()
+        findViewById<TextView>(R.id.serverStatusText).text =
+            if (serverUrl.contains("10.0.2.2")) {
+                "10.0.2.2 chỉ dùng trên Emulator; điện thoại thật cần IP máy tính"
+            } else {
+                "Chờ vị trí đầu tiên để gửi dữ liệu"
+            }
+        findViewById<TextView>(R.id.statsText).text =
+            "Chu kỳ: đang cập nhật\nĐã gửi: 0 batch\nHàng đợi: đang cập nhật"
         findViewById<MaterialButton>(R.id.startStopButton).text = "Dừng theo dõi"
         val intent = Intent(this, TrackingService::class.java)
         ContextCompat.startForegroundService(this, intent)
@@ -140,6 +168,7 @@ class MainActivity : AppCompatActivity() {
     private fun stopTracking() {
         isTracking = false
         findViewById<TextView>(R.id.statusText).text = "Đang dừng"
+        findViewById<TextView>(R.id.serverStatusText).text = "Đã dừng gửi dữ liệu"
         findViewById<MaterialButton>(R.id.startStopButton).text = "Bắt đầu theo dõi"
         val intent = Intent(this, TrackingService::class.java).apply {
             action = TrackingService.ACTION_STOP
@@ -157,5 +186,19 @@ class MainActivity : AppCompatActivity() {
             status == BatteryManager.BATTERY_STATUS_FULL
         findViewById<TextView>(R.id.batteryText).text =
             if (percent != null) "Pin: $percent%${if (charging) " · Đang sạc" else ""}" else "Pin: --"
+    }
+
+    private fun renderStats(prefs: SharedPreferences) {
+        val interval = prefs.getInt(TrackingService.PREF_INTERVAL, -1)
+        val batches = prefs.getInt(TrackingService.PREF_BATCHES, -1)
+        val queue = prefs.getInt(TrackingService.PREF_QUEUE, -1)
+        if (interval >= 0 && batches >= 0 && queue >= 0) {
+            showStats(interval.toLong(), batches, queue)
+        }
+    }
+
+    private fun showStats(interval: Long, batches: Int, queue: Int) {
+        findViewById<TextView>(R.id.statsText).text =
+            "Chu kỳ: $interval giây\nĐã gửi: $batches batch\nHàng đợi: $queue mẫu"
     }
 }

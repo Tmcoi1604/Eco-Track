@@ -85,39 +85,18 @@ sdk.dir=C:\Users\<TenNguoiDung>\AppData\Local\Android\Sdk
 
 ## 7. Máy chủ thử nghiệm
 
-URL mặc định dùng cổng ADB của máy ảo:
+URL mặc định dùng cổng ADB của Android Emulator:
 
 ```text
 http://10.0.2.2:8080/api/locations
 ```
 
-Chạy máy chủ Python đơn giản trên máy tính:
+Nếu dùng điện thoại thật, thay `10.0.2.2` bằng địa chỉ IPv4 của máy tính trong cùng mạng Wi-Fi, ví dụ `http://192.168.1.145:8080/api/locations`. Cho phép Python nhận kết nối qua Windows Firewall nếu được hỏi. Mở `http://127.0.0.1:8080/` trên máy tính để xem dashboard batch và vị trí nhận được. Endpoint `/api/locations` chỉ nhận phương thức `POST`; truy cập trực tiếp bằng trình duyệt không gửi dữ liệu.
+
+Cài Flask và chạy máy chủ có sẵn trong `server.py`:
 
 ```bash
 python -m pip install flask
-```
-
-Tạo `server.py`:
-
-```python
-from flask import Flask, request
-
-app = Flask(__name__)
-
-@app.post("/api/locations")
-def locations():
-    data = request.get_json(force=True)
-    print(f"Received {len(data)} location samples")
-    for row in data:
-        print(row)
-    return {"received": len(data)}, 200
-
-app.run(host="0.0.0.0", port=8080)
-```
-
-Sau đó chạy:
-
-```bash
 python server.py
 ```
 
