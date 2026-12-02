@@ -27,7 +27,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="2dp"
-            android:text="Mỗi phiên ứng với một chế độ. Đổi chế độ khi đang theo dõi sẽ mở phiên mới."
+            android:text="Mỗi phiên ứng với một cấu hình (chế độ, nguồn vị trí, thích ứng). Đổi cấu hình khi đang theo dõi sẽ mở phiên mới."
             android:textColor="#668078"
             android:textSize="13sp" />
 
@@ -35,7 +35,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="18dp"
-            android:text="So sánh theo chế độ"
+            android:text="So sánh theo cấu hình"
             android:textColor="#10251F"
             android:textSize="16sp"
             android:textStyle="bold" />

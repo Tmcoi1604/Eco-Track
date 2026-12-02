@@ -8,7 +8,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 class LocationDatabase private constructor(context: Context) :
-    SQLiteOpenHelper(context, "eco_track.db", null, 2) {
+    SQLiteOpenHelper(context, "eco_track.db", null, 3) {
 
     companion object {
         @Volatile
@@ -20,7 +20,18 @@ class LocationDatabase private constructor(context: Context) :
                 instance ?: LocationDatabase(context.applicationContext).also { instance = it }
             }
 
-        private const val CREATE_SESSIONS =
+        /** Cột thêm ở phiên bản 3 (Giai đoạn 3: Fused, thích ứng chuyển động, gzip). */
+        private val SESSION_COLUMNS_V3 = listOf(
+            "engine TEXT NOT NULL DEFAULT 'platform'",
+            "adaptive INTEGER NOT NULL DEFAULT 0",
+            "fused_fixes INTEGER NOT NULL DEFAULT 0",
+            "fused_active_ms INTEGER NOT NULL DEFAULT 0",
+            "stationary_ms INTEGER NOT NULL DEFAULT 0",
+            "motion_wakeups INTEGER NOT NULL DEFAULT 0",
+            "raw_bytes INTEGER NOT NULL DEFAULT 0"
+        )
+
+        private val CREATE_SESSIONS =
             "CREATE TABLE sessions (" +
                 "id INTEGER PRIMARY KEY AUTOINCREMENT, " +
                 "mode TEXT NOT NULL, " +
@@ -37,7 +48,9 @@ class LocationDatabase private constructor(context: Context) :
                 "http_fail INTEGER NOT NULL DEFAULT 0, " +
                 "bytes_sent INTEGER NOT NULL DEFAULT 0, " +
                 "samples_sent INTEGER NOT NULL DEFAULT 0, " +
-                "latency_sum_ms INTEGER NOT NULL DEFAULT 0)"
+                "latency_sum_ms INTEGER NOT NULL DEFAULT 0" +
+                SESSION_COLUMNS_V3.joinToString("") { ", $it" } + ")"
+
     }
 
     /** Một batch lấy ra từ hàng đợi, kèm phiên và thời điểm ghi nhận của từng mẫu. */
@@ -64,7 +77,9 @@ class LocationDatabase private constructor(context: Context) :
         if (oldVersion < 2) {
             db.execSQL("ALTER TABLE locations ADD COLUMN session_id INTEGER")
             db.execSQL("ALTER TABLE locations ADD COLUMN provider TEXT")
-            db.execSQL(CREATE_SESSIONS)
+            db.execSQL(CREATE_SESSIONS) // đã gồm sẵn các cột của phiên bản 3
+        } else if (oldVersion < 3) {
+            SESSION_COLUMNS_V3.forEach { db.execSQL("ALTER TABLE sessions ADD COLUMN $it") }
         }
     }
 

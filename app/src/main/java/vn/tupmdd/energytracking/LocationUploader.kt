@@ -2,7 +2,9 @@ package vn.tupmdd.energytracking
 
 import android.content.Context
 import java.net.HttpURLConnection
+import java.io.ByteArrayOutputStream
 import java.net.URL
+import java.util.zip.GZIPOutputStream
 
 /**
  * Gửi hàng đợi SQLite lên máy chủ theo batch. Dùng chung cho TrackingService và
@@ -54,10 +56,13 @@ object LocationUploader {
             val batch = database.takeBatch(size)
             if (batch.ids.isEmpty()) break
 
-            val body = batch.json.toString().toByteArray(Charsets.UTF_8)
+            val raw = batch.json.toString().toByteArray(Charsets.UTF_8)
+            // Nén gzip: JSON vị trí lặp lại nhiều tên trường nên nén rất tốt, giảm byte qua radio.
+            val body = gzip(raw)
             val error = post(url, body, deviceId(context))
             SessionRecorder.recordUpload(
-                context, batch, body.size.toLong(), ok = error == null, sentAt = System.currentTimeMillis()
+                context, batch, bytes = body.size.toLong(), rawBytes = raw.size.toLong(),
+                ok = error == null, sentAt = System.currentTimeMillis()
             )
             if (error != null) {
                 return finish(context, Result(batches, samples, error))
@@ -78,6 +83,7 @@ object LocationUploader {
             connection.connectTimeout = 8_000
             connection.readTimeout = 8_000
             connection.setRequestProperty("Content-Type", "application/json")
+            connection.setRequestProperty("Content-Encoding", "gzip")
             connection.setRequestProperty("X-Device-Id", deviceId)
             connection.setFixedLengthStreamingMode(body.size)
             connection.outputStream.use { it.write(body) }
@@ -88,6 +94,12 @@ object LocationUploader {
         }
     } catch (exception: Exception) {
         "Gửi thất bại: " + (exception.localizedMessage ?: exception.javaClass.simpleName)
+    }
+
+    private fun gzip(data: ByteArray): ByteArray {
+        val output = ByteArrayOutputStream(data.size / 2 + 32)
+        GZIPOutputStream(output).use { it.write(data) }
+        return output.toByteArray()
     }
 
     private fun finish(context: Context, result: Result): Result {

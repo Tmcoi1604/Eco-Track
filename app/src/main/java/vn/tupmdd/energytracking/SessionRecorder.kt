@@ -38,8 +38,26 @@ object SessionRecorder {
         val httpFail: Int,
         val bytesSent: Long,
         val samplesSent: Int,
-        val latencySumMs: Long
+        val latencySumMs: Long,
+        val engine: String,
+        val adaptive: Boolean,
+        val fusedFixes: Int,
+        val fusedActiveMs: Long,
+        val stationaryMs: Long,
+        val motionWakeups: Int,
+        val rawBytes: Long
     ) {
+        /** Nhãn cấu hình thí nghiệm, dùng để gộp nhóm khi so sánh. */
+        val configLabel: String
+            get() = modeLabel(mode) +
+                (if (engine == LocationEngine.FUSED) " · Fused" else " · Platform") +
+                (if (adaptive) " · thích ứng" else "")
+
+        // Phiên ghi trước khi có gzip không có raw_bytes (= 0): không tính tỉ lệ nén.
+        val compressionRatio: Double? get() = if (bytesSent > 0 && rawBytes > 0) rawBytes.toDouble() / bytesSent else null
+        val stationaryRatio: Double?
+            get() = durationMs().takeIf { it > 0 }?.let { stationaryMs.toDouble() / it }
+
         fun durationMs(now: Long = System.currentTimeMillis()): Long = (endedAt ?: now) - startedAt
         val hours: Double get() = durationMs() / 3_600_000.0
 
@@ -80,10 +98,12 @@ object SessionRecorder {
 
     private fun db(context: Context) = LocationDatabase.getInstance(context).writableDatabase
 
-    fun start(context: Context, mode: String): Long {
+    fun start(context: Context, mode: String, engine: String, adaptive: Boolean): Long {
         val battery = readBattery(context)
         val values = ContentValues().apply {
             put("mode", mode)
+            put("engine", engine)
+            put("adaptive", if (adaptive) 1 else 0)
             put("started_at", System.currentTimeMillis())
             put("battery_start", battery.percent)
             put("charge_start_uah", battery.chargeUah)
@@ -119,6 +139,7 @@ object SessionRecorder {
         val providerColumn = when (provider) {
             LocationManager.GPS_PROVIDER -> ", gps_fixes = gps_fixes + 1"
             LocationManager.NETWORK_PROVIDER -> ", network_fixes = network_fixes + 1"
+            LocationEngine.FUSED -> ", fused_fixes = fused_fixes + 1"
             else -> ""
         }
         db(context).execSQL(
@@ -131,6 +152,7 @@ object SessionRecorder {
         val column = when (provider) {
             LocationManager.GPS_PROVIDER -> "gps_active_ms"
             LocationManager.NETWORK_PROVIDER -> "network_active_ms"
+            LocationEngine.FUSED -> "fused_active_ms"
             else -> return
         }
         if (ms <= 0) return
@@ -140,19 +162,42 @@ object SessionRecorder {
         )
     }
 
+    fun addStationaryTime(context: Context, sessionId: Long, ms: Long) {
+        if (ms <= 0) return
+        db(context).execSQL(
+            "UPDATE sessions SET stationary_ms = stationary_ms + ? WHERE id = ?",
+            arrayOf<Any>(ms, sessionId)
+        )
+    }
+
+    fun recordMotionWakeup(context: Context, sessionId: Long) {
+        db(context).execSQL(
+            "UPDATE sessions SET motion_wakeups = motion_wakeups + 1 WHERE id = ?",
+            arrayOf<Any>(sessionId)
+        )
+    }
+
     /**
      * Ghi một lần gọi HTTP. Request và số byte tính cho phiên của mẫu đầu tiên trong
      * batch; số mẫu đã gửi và độ trễ tính cho đúng phiên của từng mẫu.
      */
-    fun recordUpload(context: Context, batch: LocationDatabase.Batch, bytes: Long, ok: Boolean, sentAt: Long) {
+    fun recordUpload(
+        context: Context,
+        batch: LocationDatabase.Batch,
+        bytes: Long,
+        rawBytes: Long,
+        ok: Boolean,
+        sentAt: Long
+    ) {
         val database = db(context)
         val owner = batch.sessionIds.firstOrNull { it != null } ?: return
         database.beginTransaction()
         try {
             if (ok) {
                 database.execSQL(
-                    "UPDATE sessions SET http_ok = http_ok + 1, bytes_sent = bytes_sent + ? WHERE id = ?",
-                    arrayOf<Any>(bytes, owner)
+                    "UPDATE sessions SET http_ok = http_ok + 1, bytes_sent = bytes_sent + ?, " +
+                        "raw_bytes = raw_bytes + ? WHERE id = ?",
+                    arrayOf<Any>(bytes, rawBytes, owner)
                 )
                 batch.sessionIds.indices
                     .filter { batch.sessionIds[it] != null }
@@ -193,7 +238,8 @@ object SessionRecorder {
             "SELECT id, mode, started_at, ended_at, battery_start, battery_end, " +
                 "charge_start_uah, charge_end_uah, fixes, gps_fixes, network_fixes, accuracy_sum, " +
                 "gps_active_ms, network_active_ms, http_ok, http_fail, bytes_sent, samples_sent, " +
-                "latency_sum_ms FROM sessions $where ORDER BY id DESC",
+                "latency_sum_ms, engine, adaptive, fused_fixes, fused_active_ms, stationary_ms, " +
+                "motion_wakeups, raw_bytes FROM sessions $where ORDER BY id DESC",
             args
         ).use { c ->
             while (c.moveToNext()) {
@@ -216,7 +262,14 @@ object SessionRecorder {
                     httpFail = c.getInt(15),
                     bytesSent = c.getLong(16),
                     samplesSent = c.getInt(17),
-                    latencySumMs = c.getLong(18)
+                    latencySumMs = c.getLong(18),
+                    engine = c.getString(19),
+                    adaptive = c.getInt(20) != 0,
+                    fusedFixes = c.getInt(21),
+                    fusedActiveMs = c.getLong(22),
+                    stationaryMs = c.getLong(23),
+                    motionWakeups = c.getInt(24),
+                    rawBytes = c.getLong(25)
                 )
             }
         }
@@ -236,26 +289,31 @@ object SessionRecorder {
         val time = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
         fun num(value: Double?) = value?.let { String.format(Locale.US, "%.3f", it) } ?: ""
         val header = listOf(
-            "session_id", "mode", "started_at", "ended_at", "duration_min",
+            "session_id", "mode", "engine", "adaptive", "started_at", "ended_at", "duration_min",
             "battery_start_pct", "battery_end_pct", "battery_drop_pct", "battery_pct_per_hour",
             "charge_start_uah", "charge_end_uah", "consumed_mah", "mah_per_hour",
-            "fixes", "gps_fixes", "network_fixes", "avg_accuracy_m",
-            "gps_active_min", "network_active_min", "gps_active_ratio",
-            "http_ok", "http_fail", "requests_per_hour", "bytes_sent",
+            "fixes", "gps_fixes", "network_fixes", "fused_fixes", "avg_accuracy_m",
+            "gps_active_min", "network_active_min", "fused_active_min", "gps_active_ratio",
+            "stationary_min", "stationary_ratio", "motion_wakeups",
+            "http_ok", "http_fail", "requests_per_hour", "raw_bytes", "bytes_sent", "compression_ratio",
             "samples_sent", "samples_per_request", "avg_latency_s"
         )
         val lines = sessions.sortedBy { it.id }.map { s ->
             listOf(
-                s.id.toString(), s.mode, time.format(Date(s.startedAt)),
+                s.id.toString(), s.mode, s.engine, if (s.adaptive) "1" else "0", time.format(Date(s.startedAt)),
                 s.endedAt?.let { time.format(Date(it)) } ?: "",
                 num(s.durationMs() / 60_000.0),
                 s.batteryStart?.toString() ?: "", s.batteryEnd?.toString() ?: "",
                 s.batteryDrop?.toString() ?: "", num(s.percentPerHour),
                 s.chargeStartUah?.toString() ?: "", s.chargeEndUah?.toString() ?: "",
                 num(s.consumedMah), num(s.mahPerHour),
-                s.fixes.toString(), s.gpsFixes.toString(), s.networkFixes.toString(), num(s.avgAccuracy),
-                num(s.gpsActiveMs / 60_000.0), num(s.networkActiveMs / 60_000.0), num(s.gpsActiveRatio),
-                s.httpOk.toString(), s.httpFail.toString(), num(s.requestsPerHour), s.bytesSent.toString(),
+                s.fixes.toString(), s.gpsFixes.toString(), s.networkFixes.toString(), s.fusedFixes.toString(),
+                num(s.avgAccuracy),
+                num(s.gpsActiveMs / 60_000.0), num(s.networkActiveMs / 60_000.0),
+                num(s.fusedActiveMs / 60_000.0), num(s.gpsActiveRatio),
+                num(s.stationaryMs / 60_000.0), num(s.stationaryRatio), s.motionWakeups.toString(),
+                s.httpOk.toString(), s.httpFail.toString(), num(s.requestsPerHour),
+                s.rawBytes.toString(), s.bytesSent.toString(), num(s.compressionRatio),
                 s.samplesSent.toString(), num(s.samplesPerRequest), num(s.avgLatencySec)
             ).joinToString(",")
         }

@@ -17,6 +17,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import com.google.android.material.button.MaterialButton
+import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.textfield.TextInputEditText
 
 class MainActivity : AppCompatActivity() {
@@ -31,6 +32,7 @@ class MainActivity : AppCompatActivity() {
                 TrackingService.PREF_INTERVAL,
                 TrackingService.PREF_PROVIDER,
                 TrackingService.PREF_BATCH_SIZE,
+                TrackingService.PREF_STATIONARY,
                 TrackingService.PREF_BATCHES,
                 TrackingService.PREF_QUEUE -> renderStats(prefs)
                 TrackingService.PREF_SERVER_STATUS -> renderServerStatus(prefs)
@@ -91,6 +93,24 @@ class MainActivity : AppCompatActivity() {
                 else -> TrackingPolicy.MODE_ECO
             }
             prefs.edit().putString(TrackingService.PREF_MODE, mode).apply()
+        }
+
+        // Hai biến thí nghiệm của Giai đoạn 3; service tự áp dụng qua SharedPreferences.
+        val fusedSwitch = findViewById<MaterialSwitch>(R.id.fusedSwitch)
+        val fusedAvailable = LocationEngine.isFusedAvailable(this)
+        fusedSwitch.isChecked =
+            fusedAvailable && prefs.getString(TrackingService.PREF_ENGINE, LocationEngine.PLATFORM) == LocationEngine.FUSED
+        fusedSwitch.isEnabled = fusedAvailable
+        if (!fusedAvailable) fusedSwitch.text = "Fused Location: máy không có Google Play Services"
+        fusedSwitch.setOnCheckedChangeListener { _, checked ->
+            prefs.edit()
+                .putString(TrackingService.PREF_ENGINE, if (checked) LocationEngine.FUSED else LocationEngine.PLATFORM)
+                .apply()
+        }
+        val adaptiveSwitch = findViewById<MaterialSwitch>(R.id.adaptiveSwitch)
+        adaptiveSwitch.isChecked = prefs.getBoolean(TrackingService.PREF_ADAPTIVE, true)
+        adaptiveSwitch.setOnCheckedChangeListener { _, checked ->
+            prefs.edit().putBoolean(TrackingService.PREF_ADAPTIVE, checked).apply()
         }
 
         findViewById<MaterialButton>(R.id.startStopButton).setOnClickListener {
@@ -234,8 +254,9 @@ class MainActivity : AppCompatActivity() {
         val batchSize = prefs.getInt(TrackingService.PREF_BATCH_SIZE, 0)
         val batches = prefs.getInt(TrackingService.PREF_BATCHES, 0)
         val queue = prefs.getInt(TrackingService.PREF_QUEUE, 0)
+        val stationary = if (prefs.getBoolean(TrackingService.PREF_STATIONARY, false)) " · đứng yên" else ""
         findViewById<TextView>(R.id.statsText).text =
-            "Nguồn: $provider · Chu kỳ: $interval giây\n" +
+            "Nguồn: $provider · Chu kỳ: $interval giây$stationary\n" +
                 "Batch: $batchSize mẫu · Đã gửi: $batches batch\n" +
                 "Hàng đợi: $queue mẫu"
     }

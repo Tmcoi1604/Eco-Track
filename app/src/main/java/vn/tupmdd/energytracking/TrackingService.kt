@@ -10,8 +10,11 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.SharedPreferences
+import android.hardware.Sensor
+import android.hardware.SensorManager
+import android.hardware.TriggerEvent
+import android.hardware.TriggerEventListener
 import android.location.Location
-import android.location.LocationListener
 import android.location.LocationManager
 import android.os.BatteryManager
 import android.os.Build
@@ -24,7 +27,7 @@ import androidx.core.content.ContextCompat
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
-class TrackingService : Service(), LocationListener {
+class TrackingService : Service() {
     companion object {
         const val ACTION_STOP = "vn.tupmdd.energytracking.STOP"
         const val ACTION_UPDATE = "vn.tupmdd.energytracking.UPDATE"
@@ -32,12 +35,15 @@ class TrackingService : Service(), LocationListener {
         const val EXTRA_LOCATION = "location"
         const val EXTRA_BATTERY = "battery"
         const val PREF_MODE = "mode"
+        const val PREF_ENGINE = "engine"
+        const val PREF_ADAPTIVE = "adaptive_motion"
         const val PREF_IS_TRACKING = "is_tracking"
         const val PREF_STATUS = "last_status"
         const val PREF_LOCATION_TEXT = "last_location_text"
         const val PREF_INTERVAL = "tracking_interval"
         const val PREF_PROVIDER = "tracking_provider"
         const val PREF_BATCH_SIZE = "tracking_batch_size"
+        const val PREF_STATIONARY = "tracking_stationary"
         const val PREF_SESSION_ID = "current_session_id"
         const val PREF_BATCHES = LocationUploader.PREF_BATCHES
         const val PREF_QUEUE = LocationUploader.PREF_QUEUE
@@ -46,38 +52,68 @@ class TrackingService : Service(), LocationListener {
         const val NOTIFICATION_ID = 1001
         private const val UPLOAD_FAILURE_BACKOFF_MS = 60_000L
         private const val MIN_NO_FIX_TIMEOUT_MS = 60_000L
+
+        /** Không ra khỏi bán kính này trong [STATIONARY_AFTER_MS] thì coi là đứng yên. */
+        const val STATIONARY_RADIUS_M = 50f
+        const val STATIONARY_AFTER_MS = 3 * 60_000L
     }
 
     private lateinit var locationManager: LocationManager
+    private lateinit var sensorManager: SensorManager
     private lateinit var database: LocationDatabase
     private lateinit var prefs: SharedPreferences
     private lateinit var uploadExecutor: ExecutorService
     private val mainHandler = Handler(Looper.getMainLooper())
 
+    private var engine: LocationEngine? = null
+    private var requestedEngine: String? = null
     private var policy: TrackingPolicy? = null
     private var batteryPercent = 100
     private var isRunning = false
     private var hasFix = false
     private var lastStatus: String? = null
 
-    /** Phiên đo hiện tại; mỗi phiên chỉ có một chế độ. */
+    /** Phiên đo hiện tại; mỗi phiên chỉ có một bộ cấu hình (chế độ, engine, thích ứng). */
     private var sessionId: Long? = null
-    private var sessionMode: String? = null
-    private var activeProvider: String? = null
-    private var providerSince = 0L
+    private var sessionKey: String? = null
+    private var activeSource: String? = null
+    private var sourceSince = 0L
 
     /** Chỉ truy cập trên uploadExecutor. */
     private var lastUploadFailureAt = 0L
 
-    /** Bật khi nguồn mạng không trả vị trí: dùng GPS cho tới hết phiên theo dõi. */
-    private var gpsFallback = false
+    /** Bật khi nguồn rẻ không trả vị trí: dùng nguồn chính xác hơn cho tới hết phiên. */
+    private var boostSource = false
+
+    // Thích ứng theo chuyển động.
+    private var adaptive = false
+    private var isStationary = false
+    private var stationarySince = 0L
+    private var anchor: Location? = null
+    private var lastMoveAt = 0L
+    private var significantMotion: Sensor? = null
 
     private val latencyCheck = Runnable { maybeUpload() }
 
     private val noFixFallback = Runnable {
-        if (isRunning && !hasFix && locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-            gpsFallback = true
+        if (isRunning && !hasFix) {
+            boostSource = true
             applyPolicy(forceRestart = true)
+        }
+    }
+
+    private val stationaryCheck = Runnable { checkStationary() }
+
+    private val motionListener = object : TriggerEventListener() {
+        override fun onTrigger(event: TriggerEvent?) {
+            // Cảm biến significant motion là loại "một lần": tự huỷ sau khi kích hoạt.
+            mainHandler.post {
+                if (isRunning && isStationary) {
+                    anchor = null
+                    lastMoveAt = System.currentTimeMillis()
+                    exitStationary(countWakeup = true)
+                }
+            }
         }
     }
 
@@ -92,25 +128,31 @@ class TrackingService : Service(), LocationListener {
         }
     }
 
+    private val providersReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (isRunning) applyPolicy(forceRestart = false)
+        }
+    }
+
     private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-        if (key == PREF_MODE && isRunning) applyPolicy(forceRestart = false)
+        if (isRunning && (key == PREF_MODE || key == PREF_ENGINE || key == PREF_ADAPTIVE)) {
+            applyPolicy(forceRestart = false)
+        }
     }
 
     override fun onCreate() {
         super.onCreate()
         locationManager = getSystemService(LOCATION_SERVICE) as LocationManager
+        sensorManager = getSystemService(SENSOR_SERVICE) as SensorManager
+        significantMotion = sensorManager.getDefaultSensor(Sensor.TYPE_SIGNIFICANT_MOTION)
         database = LocationDatabase.getInstance(this)
         prefs = getSharedPreferences(LocationUploader.PREFS, MODE_PRIVATE)
         uploadExecutor = Executors.newSingleThreadExecutor { Thread(it, "eco-track-upload") }
         createNotificationChannel()
 
-        val filter = IntentFilter(Intent.ACTION_BATTERY_CHANGED)
-        val sticky = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            registerReceiver(batteryReceiver, filter, RECEIVER_NOT_EXPORTED)
-        } else {
-            registerReceiver(batteryReceiver, filter)
-        }
+        val sticky = registerLocalReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         sticky?.let { batteryPercentOf(it) }?.let { batteryPercent = it }
+        registerLocalReceiver(providersReceiver, IntentFilter(LocationManager.PROVIDERS_CHANGED_ACTION))
         prefs.registerOnSharedPreferenceChangeListener(prefsListener)
     }
 
@@ -124,7 +166,9 @@ class TrackingService : Service(), LocationListener {
         if (!isRunning) {
             isRunning = true
             hasFix = false
-            gpsFallback = false
+            boostSource = false
+            isStationary = false
+            anchor = null
             SessionRecorder.closeDangling(this)
             prefs.edit()
                 .putBoolean(PREF_IS_TRACKING, true)
@@ -138,15 +182,17 @@ class TrackingService : Service(), LocationListener {
 
     override fun onDestroy() {
         isRunning = false
-        locationManager.removeUpdates(this)
+        engine?.stop()
         endSession()
-        mainHandler.removeCallbacks(latencyCheck)
-        mainHandler.removeCallbacks(noFixFallback)
+        cancelTimers()
+        sensorManager.cancelTriggerSensor(motionListener, significantMotion)
         prefs.unregisterOnSharedPreferenceChangeListener(prefsListener)
         prefs.edit().putBoolean(PREF_IS_TRACKING, false).apply()
-        try {
-            unregisterReceiver(batteryReceiver)
-        } catch (_: IllegalArgumentException) {
+        for (receiver in listOf(batteryReceiver, providersReceiver)) {
+            try {
+                unregisterReceiver(receiver)
+            } catch (_: IllegalArgumentException) {
+            }
         }
         uploadExecutor.shutdown()
         super.onDestroy()
@@ -154,116 +200,158 @@ class TrackingService : Service(), LocationListener {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    /** Tính lại policy; chỉ đăng ký lại cập nhật vị trí khi policy thực sự đổi. */
+    /** Tính lại cấu hình; chỉ đăng ký lại vị trí khi cấu hình thực sự đổi. */
     private fun applyPolicy(forceRestart: Boolean) {
         val mode = prefs.getString(PREF_MODE, TrackingPolicy.MODE_ECO) ?: TrackingPolicy.MODE_ECO
+        val wantedEngine = prefs.getString(PREF_ENGINE, LocationEngine.PLATFORM) ?: LocationEngine.PLATFORM
+        // Chế độ Chi tiết là mốc so sánh (baseline) nên không bao giờ thích ứng.
+        val wantAdaptive = prefs.getBoolean(PREF_ADAPTIVE, true) && mode != TrackingPolicy.MODE_PRECISION
+
+        var restart = forceRestart
+        if (engine == null || requestedEngine != wantedEngine) {
+            engine?.stop()
+            accountSourceTime()
+            engine = LocationEngine.create(this, wantedEngine)
+            requestedEngine = wantedEngine
+            boostSource = false
+            restart = true
+        }
+        val currentEngine = engine ?: return
+
+        if (adaptive != wantAdaptive) {
+            if (!wantAdaptive && isStationary) exitStationary(countWakeup = false, reapply = false)
+            adaptive = wantAdaptive
+            mainHandler.removeCallbacks(stationaryCheck)
+            if (adaptive) scheduleStationaryCheck()
+        }
+
+        // Đổi cấu hình thí nghiệm giữa chừng: kết thúc phiên đo cũ, mở phiên mới.
+        ensureSession(mode, currentEngine.id, adaptive)
+
         val enabled = listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
             .filter { locationManager.isProviderEnabled(it) }
             .toSet()
-        val resolved = TrackingPolicy.resolve(mode, batteryPercent, enabled)
-        val next = if (gpsFallback && LocationManager.GPS_PROVIDER in enabled) {
-            resolved.copy(provider = LocationManager.GPS_PROVIDER)
-        } else {
-            resolved
+        var next = TrackingPolicy.resolve(mode, batteryPercent, enabled)
+        if (isStationary) next = next.stationaryVariant(enabled)
+        if (boostSource) {
+            next = if (currentEngine.id == LocationEngine.FUSED) {
+                next.copy(priority = TrackingPolicy.Priority.HIGH_ACCURACY)
+            } else if (LocationManager.GPS_PROVIDER in enabled) {
+                next.copy(provider = LocationManager.GPS_PROVIDER)
+            } else {
+                next
+            }
         }
-        // Đổi chế độ giữa chừng: kết thúc phiên đo cũ, mở phiên mới.
-        ensureSession(mode)
+
         val previous = policy
         policy = next
-        if (forceRestart || previous == null || previous.key != next.key) {
+        if (restart || previous == null || previous.key != next.key) {
             restartLocationUpdates(next)
         }
         publishPolicy(next)
     }
 
-    private fun ensureSession(mode: String) {
-        if (sessionId != null && sessionMode == mode) return
+    private fun ensureSession(mode: String, engineId: String, adaptive: Boolean) {
+        val key = "$mode|$engineId|$adaptive"
+        if (sessionId != null && sessionKey == key) return
         endSession()
-        val id = SessionRecorder.start(this, mode)
+        val id = SessionRecorder.start(this, mode, engineId, adaptive)
         sessionId = id
-        sessionMode = mode
+        sessionKey = key
+        if (isStationary) stationarySince = System.currentTimeMillis()
         prefs.edit().putLong(PREF_SESSION_ID, id).apply()
     }
 
     private fun endSession() {
-        accountProviderTime()
-        sessionId?.let { SessionRecorder.end(this, it) }
+        accountSourceTime()
+        val id = sessionId
+        if (id != null && isStationary) {
+            val now = System.currentTimeMillis()
+            SessionRecorder.addStationaryTime(this, id, now - stationarySince)
+            stationarySince = now
+        }
+        id?.let { SessionRecorder.end(this, it) }
         sessionId = null
-        sessionMode = null
+        sessionKey = null
     }
 
-    /** Cộng thời gian provider hiện tại đã bật vào phiên (để so sánh thời gian bật GPS). */
-    private fun accountProviderTime() {
+    /** Cộng thời gian nguồn vị trí hiện tại đã bật vào phiên (để so sánh thời gian bật GPS). */
+    private fun accountSourceTime() {
         val id = sessionId
-        val provider = activeProvider
-        if (id != null && provider != null) {
-            SessionRecorder.addProviderTime(this, id, provider, SystemClock.elapsedRealtime() - providerSince)
+        val source = activeSource
+        if (id != null && source != null) {
+            SessionRecorder.addProviderTime(this, id, source, SystemClock.elapsedRealtime() - sourceSince)
         }
-        activeProvider = null
+        activeSource = null
     }
 
     private fun restartLocationUpdates(policy: TrackingPolicy) {
-        locationManager.removeUpdates(this)
-        accountProviderTime()
+        val currentEngine = engine ?: return
+        currentEngine.stop()
+        accountSourceTime()
         mainHandler.removeCallbacks(noFixFallback)
         hasFix = false
         if (!hasLocationPermission()) {
             broadcastStatus("Thiếu quyền truy cập vị trí")
             return
         }
-        val provider = policy.provider
-        if (provider == null) {
-            broadcastStatus("Hãy bật GPS/vị trí trên điện thoại")
-            broadcastLocationText("Không có nguồn vị trí nào đang bật")
-            return
-        }
 
-        try {
-            // Chỉ một provider cho mỗi chế độ: không bật song song GPS và network.
-            locationManager.requestLocationUpdates(
-                provider,
-                policy.intervalSeconds * 1000,
-                policy.minDistanceMeters,
-                this,
-                Looper.getMainLooper()
-            )
-            activeProvider = provider
-            providerSince = SystemClock.elapsedRealtime()
-            val last = locationManager.getLastKnownLocation(provider)
-            if (last != null) {
-                broadcastLocation(last, "Vị trí gần nhất")
-            } else {
-                broadcastLocationText("Đang chờ tín hiệu ${providerLabel(provider)}...")
-            }
+        val source = try {
+            currentEngine.start(policy, ::onNewLocation)
         } catch (_: SecurityException) {
             broadcastStatus("Không có quyền truy cập vị trí")
             return
         }
+        if (source == null) {
+            broadcastStatus("Hãy bật GPS/vị trí trên điện thoại")
+            broadcastLocationText("Không có nguồn vị trí nào đang bật")
+            return
+        }
+        activeSource = source
+        sourceSince = SystemClock.elapsedRealtime()
 
-        // Nguồn mạng có thể bật nhưng không trả vị trí (không có Wi-Fi/sóng di động):
-        // nếu quá lâu chưa có vị trí nào thì chuyển sang GPS.
-        if (provider != LocationManager.GPS_PROVIDER) {
+        val last = try {
+            currentEngine.lastKnown(policy)
+        } catch (_: SecurityException) {
+            null
+        }
+        if (last != null) {
+            broadcastLocation(last, "Vị trí gần nhất")
+        } else {
+            broadcastLocationText("Đang chờ tín hiệu ${sourceLabel(policy)}...")
+        }
+
+        // Nguồn rẻ có thể bật nhưng không trả vị trí (không có Wi-Fi/sóng di động):
+        // nếu quá lâu chưa có vị trí nào thì chuyển sang nguồn chính xác hơn.
+        val cheapSource = if (currentEngine.id == LocationEngine.FUSED) {
+            policy.priority != TrackingPolicy.Priority.HIGH_ACCURACY
+        } else {
+            policy.provider != LocationManager.GPS_PROVIDER
+        }
+        if (cheapSource && !boostSource) {
             val timeout = maxOf(MIN_NO_FIX_TIMEOUT_MS, policy.intervalSeconds * 2_000)
             mainHandler.postDelayed(noFixFallback, timeout)
         }
 
-        val prefix = if (policy.batteryBand == TrackingPolicy.BatteryBand.CRITICAL) {
-            "Pin yếu · "
-        } else {
-            ""
-        }
-        broadcastStatus("${prefix}Đang chờ tín hiệu ${providerLabel(provider)}")
+        broadcastStatus(
+            if (policy.stationary) {
+                "Đứng yên · kiểm tra mỗi ${policy.intervalSeconds / 60} phút"
+            } else {
+                "${statusPrefix(policy)}Đang chờ tín hiệu ${sourceLabel(policy)}"
+            }
+        )
     }
 
-    override fun onLocationChanged(location: Location) {
+    private fun onNewLocation(location: Location) {
         val current = policy ?: return
+        val capturedAt = capturedAtOf(location)
         database.addLocation(
             location.latitude,
             location.longitude,
             location.accuracy,
             location.altitude,
             location.speed,
-            System.currentTimeMillis(),
+            capturedAt,
             sessionId,
             location.provider
         )
@@ -271,24 +359,90 @@ class TrackingService : Service(), LocationListener {
         if (!hasFix) {
             hasFix = true
             mainHandler.removeCallbacks(noFixFallback)
-            val prefix = if (current.batteryBand == TrackingPolicy.BatteryBand.CRITICAL) {
-                "Pin yếu · "
-            } else {
-                ""
+            if (!current.stationary) {
+                broadcastStatus("${statusPrefix(current)}Đang theo dõi · ${sourceLabel(current)}")
             }
-            broadcastStatus("${prefix}Đang theo dõi · ${providerLabel(current.provider)}")
         }
         broadcastLocation(location, "Vị trí hiện tại")
+        updateMotion(location, capturedAt)
         maybeUpload()
     }
 
-    override fun onProviderDisabled(provider: String) {
-        if (isRunning) applyPolicy(forceRestart = false)
+    /**
+     * Thời điểm vị trí được đo. Fused Location có thể gom nhiều vị trí rồi giao trễ
+     * (setMaxUpdateDelayMillis), nên phải dùng location.time thay vì lúc nhận callback,
+     * nếu không độ trễ và thời gian đứng yên sẽ bị tính sai.
+     */
+    private fun capturedAtOf(location: Location): Long {
+        val now = System.currentTimeMillis()
+        return location.time.takeIf { it in (now - 24 * 3_600_000L)..(now + 60_000L) } ?: now
     }
 
-    override fun onProviderEnabled(provider: String) {
-        if (isRunning) applyPolicy(forceRestart = false)
+    // ---------------------------------------------------------------------------------
+    // Thích ứng theo chuyển động: đứng yên quá STATIONARY_AFTER_MS thì giảm lấy mẫu xuống
+    // 5 phút/lần bằng nguồn rẻ nhất; di chuyển trở lại (vị trí ra khỏi bán kính hoặc cảm
+    // biến significant motion kích hoạt) thì quay về cấu hình bình thường.
+    // ---------------------------------------------------------------------------------
+
+    private fun updateMotion(location: Location, capturedAt: Long) {
+        if (!adaptive) return
+        val now = capturedAt
+        val current = anchor
+        if (current == null) {
+            anchor = location
+            lastMoveAt = now
+            scheduleStationaryCheck()
+            return
+        }
+        val radius = maxOf(STATIONARY_RADIUS_M, location.accuracy)
+        if (current.distanceTo(location) > radius) {
+            anchor = location
+            lastMoveAt = now
+            if (isStationary) exitStationary(countWakeup = true) else scheduleStationaryCheck()
+        }
     }
+
+    private fun scheduleStationaryCheck() {
+        mainHandler.removeCallbacks(stationaryCheck)
+        if (!adaptive || isStationary || anchor == null) return
+        val delay = (lastMoveAt + STATIONARY_AFTER_MS - System.currentTimeMillis()).coerceAtLeast(1_000L)
+        mainHandler.postDelayed(stationaryCheck, delay)
+    }
+
+    private fun checkStationary() {
+        if (!isRunning || !adaptive || isStationary || anchor == null) return
+        if (System.currentTimeMillis() - lastMoveAt >= STATIONARY_AFTER_MS) {
+            enterStationary()
+        } else {
+            scheduleStationaryCheck()
+        }
+    }
+
+    private fun enterStationary() {
+        isStationary = true
+        stationarySince = System.currentTimeMillis()
+        significantMotion?.let { sensorManager.requestTriggerSensor(motionListener, it) }
+        prefs.edit().putBoolean(PREF_STATIONARY, true).apply()
+        applyPolicy(forceRestart = false)
+    }
+
+    private fun exitStationary(countWakeup: Boolean, reapply: Boolean = true) {
+        if (!isStationary) return
+        val id = sessionId
+        if (id != null) {
+            SessionRecorder.addStationaryTime(this, id, System.currentTimeMillis() - stationarySince)
+            if (countWakeup) SessionRecorder.recordMotionWakeup(this, id)
+        }
+        isStationary = false
+        sensorManager.cancelTriggerSensor(motionListener, significantMotion)
+        prefs.edit().putBoolean(PREF_STATIONARY, false).apply()
+        if (reapply) {
+            applyPolicy(forceRestart = false)
+            scheduleStationaryCheck()
+        }
+    }
+
+    // ---------------------------------------------------------------------------------
 
     /**
      * Gửi khi đủ batch hoặc khi mẫu cũ nhất đã chờ quá độ trễ tối đa.
@@ -342,17 +496,28 @@ class TrackingService : Service(), LocationListener {
         prefs.edit()
             .putInt(PREF_INTERVAL, policy.intervalSeconds.toInt())
             .putInt(PREF_BATCH_SIZE, policy.batchSize)
-            .putString(PREF_PROVIDER, providerLabel(policy.provider))
+            .putString(PREF_PROVIDER, sourceLabel(policy))
+            .putBoolean(PREF_STATIONARY, policy.stationary)
             .apply()
+    }
+
+    private fun cancelTimers() {
+        mainHandler.removeCallbacks(latencyCheck)
+        mainHandler.removeCallbacks(noFixFallback)
+        mainHandler.removeCallbacks(stationaryCheck)
     }
 
     private fun stopTracking() {
         isRunning = false
-        locationManager.removeUpdates(this)
+        engine?.stop()
         endSession()
-        mainHandler.removeCallbacks(latencyCheck)
-        mainHandler.removeCallbacks(noFixFallback)
-        prefs.edit().putBoolean(PREF_IS_TRACKING, false).apply()
+        cancelTimers()
+        isStationary = false
+        sensorManager.cancelTriggerSensor(motionListener, significantMotion)
+        prefs.edit()
+            .putBoolean(PREF_IS_TRACKING, false)
+            .putBoolean(PREF_STATIONARY, false)
+            .apply()
         // Phần còn lại trong hàng đợi được WorkManager gửi nốt khi có mạng.
         if (database.count() > 0) UploadWorker.enqueue(this)
         broadcastStatus("Đã dừng")
@@ -360,12 +525,31 @@ class TrackingService : Service(), LocationListener {
         stopSelf()
     }
 
-    private fun providerLabel(provider: String?): String = when (provider) {
-        LocationManager.GPS_PROVIDER -> "GPS"
-        LocationManager.NETWORK_PROVIDER -> "mạng (Wi-Fi/cell)"
-        null -> "không có"
-        else -> provider
-    }
+    private fun statusPrefix(policy: TrackingPolicy): String =
+        if (policy.batteryBand == TrackingPolicy.BatteryBand.CRITICAL) "Pin yếu · " else ""
+
+    private fun sourceLabel(policy: TrackingPolicy): String =
+        if (engine?.id == LocationEngine.FUSED) {
+            when (policy.priority) {
+                TrackingPolicy.Priority.HIGH_ACCURACY -> "Fused (chính xác cao)"
+                TrackingPolicy.Priority.BALANCED -> "Fused (cân bằng)"
+                TrackingPolicy.Priority.LOW_POWER -> "Fused (tiết kiệm)"
+            }
+        } else {
+            when (policy.provider) {
+                LocationManager.GPS_PROVIDER -> "GPS"
+                LocationManager.NETWORK_PROVIDER -> "mạng (Wi-Fi/cell)"
+                null -> "không có"
+                else -> policy.provider
+            }
+        }
+
+    private fun registerLocalReceiver(receiver: BroadcastReceiver, filter: IntentFilter): Intent? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(receiver, filter, RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(receiver, filter)
+        }
 
     private fun batteryPercentOf(intent: Intent): Int? {
         val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)

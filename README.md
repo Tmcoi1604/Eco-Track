@@ -38,6 +38,40 @@ Các cơ chế tối ưu:
 - Dịch vụ foreground duy trì theo dõi; thông báo có nút Dừng.
 - Gửi dữ liệu trên một luồng nền riêng (single-thread executor) để không chặn giao diện và không gửi trùng.
 
+### 2.1. Các biến thí nghiệm nâng cao (Giai đoạn 3)
+
+Trên màn hình chính có hai công tắc. Cùng với chế độ, chúng tạo thành **cấu hình thí nghiệm** của
+một phiên đo; đổi bất kỳ mục nào khi đang theo dõi sẽ mở phiên đo mới.
+
+**1. Nguồn vị trí: Platform ↔ Fused Location**
+
+| | Platform (`LocationManager`) | Fused (`FusedLocationProviderClient`) |
+|---|---|---|
+| Ai chọn nguồn | App chọn GPS hoặc network provider | Google Play Services tự phối hợp GPS/Wi-Fi/cell/cảm biến |
+| Tiết kiệm | network provider | `PRIORITY_LOW_POWER` |
+| Cân bằng | GPS | `PRIORITY_BALANCED_POWER_ACCURACY` |
+| Chi tiết | GPS | `PRIORITY_HIGH_ACCURACY` |
+| Gom vị trí | Không | `setMaxUpdateDelayMillis` = ½ độ trễ gửi tối đa: hệ thống gom vị trí ở phần cứng rồi giao một lần, CPU thức ít lần hơn |
+
+Nếu nguồn rẻ không trả vị trí trong `max(60 giây, 2 × chu kỳ)`, app nâng lên nguồn chính xác hơn
+(Platform: GPS, Fused: `HIGH_ACCURACY`) cho tới hết phiên. Máy không có Google Play Services thì
+công tắc Fused bị khoá và app dùng Platform.
+
+**2. Thích ứng chuyển động**
+
+- Nếu vị trí không ra khỏi bán kính 50 m (hoặc bán kính sai số, nếu lớn hơn) trong **3 phút**, app
+  chuyển sang trạng thái **đứng yên**: nguồn rẻ nhất, mỗi **5 phút** một lần, không gửi thêm gì khác.
+- App quay về cấu hình bình thường khi:
+  - cảm biến `TYPE_SIGNIFICANT_MOTION` kích hoạt (cảm biến phần cứng rất tiết kiệm, nếu máy có), hoặc
+  - vị trí "nhịp tim" 5 phút cho thấy đã di chuyển ra khỏi bán kính.
+- Chế độ **Chi tiết** luôn tắt thích ứng để làm mốc so sánh.
+- Thời điểm ghi nhận của mẫu dùng `location.time` (lúc đo), nên vị trí do Fused giao trễ vẫn tính
+  đúng độ trễ và thời gian đứng yên.
+
+**3. Nén gzip** (luôn bật): mỗi batch JSON được nén gzip và gửi kèm `Content-Encoding: gzip`. App ghi
+cả số byte trước và sau nén. Tỉ lệ nén tăng theo kích thước batch: thử trên emulator, batch 7 mẫu nén
+khoảng 3,8×, còn batch 1 mẫu chỉ khoảng 1,1×.
+
 ## 3. Chức năng ứng dụng
 
 - Bắt đầu/dừng theo dõi vị trí liên tục; mở lại app vẫn hiện đúng trạng thái đang theo dõi.
@@ -60,6 +94,7 @@ Các cơ chế tối ưu:
 | `TrackingPolicy.kt` | Tính tham số (nguồn, chu kỳ, batch, độ trễ) từ chế độ và mức pin |
 | `LocationUploader.kt` | Gửi hàng đợi lên máy chủ theo batch (dùng chung cho service và worker) |
 | `UploadWorker.kt` | WorkManager gửi lại khi có mạng |
+| `LocationEngine.kt` | Hai cách lấy vị trí: `PlatformEngine` (LocationManager) và `FusedEngine` (Google Play Services) |
 | `LocationDatabase.kt` | SQLite: hàng đợi vị trí và bảng phiên đo |
 | `SessionRecorder.kt` | Ghi số liệu đo của từng phiên, tính chỉ số, tạo CSV |
 | `ResultsActivity.kt` | Màn hình kết quả đo: so sánh theo chế độ, danh sách phiên, xuất CSV |
@@ -75,16 +110,20 @@ Mỗi lần bấm **Bắt đầu theo dõi** app mở một **phiên đo**. Mỗ
 | Năng lượng | % pin đầu/cuối, %/giờ | `ACTION_BATTERY_CHANGED` |
 | Năng lượng | Điện lượng tiêu thụ (mAh), mAh/giờ | `BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER` |
 | Định vị | Số lần lấy vị trí (GPS/mạng), sai số trung bình | `onLocationChanged` |
-| Định vị | Thời gian bật GPS / nguồn mạng | thời điểm đăng ký và huỷ cập nhật vị trí |
-| Truyền dữ liệu | Số request thành công/lỗi, request/giờ, byte đã gửi | `LocationUploader` |
+| Định vị | Thời gian bật GPS / nguồn mạng / Fused | thời điểm đăng ký và huỷ cập nhật vị trí |
+| Thích ứng | Thời gian đứng yên, số lần được đánh thức do di chuyển | `TrackingService` |
+| Truyền dữ liệu | Số request thành công/lỗi, request/giờ, byte trước/sau nén gzip | `LocationUploader` |
 | Truyền dữ liệu | Số mẫu/request, độ trễ trung bình (ghi nhận → gửi thành công) | `LocationUploader` |
 
-Màn hình **Kết quả đo năng lượng** hiện bảng so sánh theo chế độ (gộp các phiên cùng chế độ, chuẩn
-hoá theo giờ) và chi tiết từng phiên. Nút **Xuất CSV** chia sẻ file
+Màn hình **Kết quả đo năng lượng** hiện bảng so sánh theo cấu hình (gộp các phiên cùng chế độ, nguồn
+vị trí và thích ứng, chuẩn hoá theo giờ) và chi tiết từng phiên. Nút **Xuất CSV** chia sẻ file
 `eco_track_sessions_<thời gian>.csv` để phân tích bằng Excel/Python.
 
 Lưu ý:
 
+- Trên máy ảo, Fused ở mức cân bằng/tiết kiệm không có vị trí (máy ảo chỉ giả lập GPS) nên sẽ tự nâng
+  lên chính xác cao sau khoảng 60 giây; Fused còn gom vị trí tới 60 giây trước khi giao, nên phiên ngắn
+  dưới khoảng 2–3 phút có thể chưa có mẫu nào.
 - Trên máy ảo, bộ đếm điện lượng đứng yên (luôn 10000 µAh) nên mAh = 0; % pin chỉ đổi khi giả lập
   bằng `adb shell dumpsys battery set level <n>`. Số liệu năng lượng chỉ có ý nghĩa trên **điện thoại thật**.
 - Một số máy không hỗ trợ `CHARGE_COUNTER`; khi đó cột mAh để trống, dùng % pin thay thế.
@@ -99,8 +138,11 @@ Lưu ý:
    adb shell dumpsys batterystats --reset
    ```
 
-3. Chạy lần lượt từng chế độ với **cùng một quãng đường và cùng thời lượng** (ví dụ 30–60 phút mỗi
-   chế độ, đi bộ hoặc đi xe cùng tuyến). Có thể lặp lại 2–3 lần mỗi chế độ.
+3. Chạy lần lượt từng cấu hình với **cùng một quãng đường và cùng thời lượng**. Gợi ý ma trận tối thiểu:
+   Chi tiết · Platform (mốc), Cân bằng · Platform, Tiết kiệm · Platform, Tiết kiệm · Fused,
+   Tiết kiệm · Fused · thích ứng. Nên có đoạn đứng yên (ví dụ ngồi quán 10 phút) để thấy tác dụng
+   của thích ứng chuyển động. Mỗi cấu hình chạy 30–60 phút, đi bộ hoặc đi xe cùng tuyến, lặp lại
+   2–3 lần nếu có thể.
 4. Sau mỗi chế độ, lưu thống kê của hệ thống để đối chiếu:
 
    ```powershell

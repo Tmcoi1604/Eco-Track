@@ -119,6 +119,29 @@
                 android:buttonTint="#0D8A68" />
         </RadioGroup>
 
+        <com.google.android.material.materialswitch.MaterialSwitch
+            android:id="@+id/fusedSwitch"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:text="Dùng Fused Location (Google Play)"
+            android:textColor="#17352B" />
+
+        <com.google.android.material.materialswitch.MaterialSwitch
+            android:id="@+id/adaptiveSwitch"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Thích ứng chuyển động (giảm lấy mẫu khi đứng yên)"
+            android:textColor="#17352B" />
+
+        <TextView
+            android:id="@+id/experimentHint"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Đổi chế độ hoặc công tắc khi đang theo dõi sẽ mở phiên đo mới. Chế độ Chi tiết luôn tắt thích ứng (mốc so sánh)."
+            android:textColor="#668078"
+            android:textSize="12sp" />
+
         <com.google.android.material.textfield.TextInputLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"

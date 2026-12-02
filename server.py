@@ -1,5 +1,7 @@
 import csv
+import gzip
 import io
+import json
 import os
 import sqlite3
 import sys
@@ -22,7 +24,8 @@ CREATE TABLE IF NOT EXISTS batches (
     mode TEXT,
     received_ms INTEGER NOT NULL,
     samples INTEGER NOT NULL,
-    bytes INTEGER
+    bytes INTEGER,
+    raw_bytes INTEGER
 );
 CREATE TABLE IF NOT EXISTS samples (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -53,7 +56,9 @@ SELECT s.device_id, s.session_id, s.mode,
        AVG(s.received_ms - s.captured_at) / 1000.0 AS avg_latency_s,
        MAX(s.received_ms - s.captured_at) / 1000.0 AS max_latency_s,
        (SELECT COALESCE(SUM(b.bytes), 0) FROM batches b
-         WHERE b.device_id IS s.device_id AND b.session_id IS s.session_id) AS bytes
+         WHERE b.device_id IS s.device_id AND b.session_id IS s.session_id) AS bytes,
+       (SELECT COALESCE(SUM(COALESCE(b.raw_bytes, b.bytes)), 0) FROM batches b
+         WHERE b.device_id IS s.device_id AND b.session_id IS s.session_id) AS raw_bytes
 FROM samples s
 GROUP BY s.device_id, s.session_id, s.mode
 ORDER BY MAX(s.received_ms) DESC
@@ -69,6 +74,9 @@ def get_db():
 def init_db():
     with get_db() as connection:
         connection.executescript(SCHEMA)
+        columns = {row["name"] for row in connection.execute("PRAGMA table_info(batches)")}
+        if "raw_bytes" not in columns:  # nâng cấp file dữ liệu của Giai đoạn 2
+            connection.execute("ALTER TABLE batches ADD COLUMN raw_bytes INTEGER")
 
 
 def iso(ms):
@@ -85,6 +93,9 @@ def session_rows(connection):
     rows = []
     for row in connection.execute(SESSIONS_SQL):
         item = dict(row)
+        item["compression_ratio"] = (
+            round(item["raw_bytes"] / item["bytes"], 2) if item["bytes"] else None
+        )
         item["samples_per_batch"] = (
             round(item["samples"] / item["batches"], 2) if item["batches"] else None
         )
@@ -174,7 +185,7 @@ def index():
           <h2>Các phiên đo</h2>
           <div class="table-wrap">
             <table>
-              <thead><tr><th>Thiết bị</th><th>Phiên</th><th>Chế độ</th><th>Mẫu</th><th>Batch</th><th>Mẫu/batch</th><th>Byte</th><th>Sai số TB</th><th>Độ trễ TB</th><th>Độ trễ lớn nhất</th></tr></thead>
+              <thead><tr><th>Thiết bị</th><th>Phiên</th><th>Chế độ</th><th>Mẫu</th><th>Batch</th><th>Mẫu/batch</th><th>Byte (nén)</th><th>Tỉ lệ nén</th><th>Sai số TB</th><th>Độ trễ TB</th><th>Độ trễ lớn nhất</th></tr></thead>
               <tbody id="sessions"></tbody>
             </table>
           </div>
@@ -232,7 +243,7 @@ def index():
                 lastReceived === "—" ? "Chưa nhận dữ liệu" : lastReceived;
               fillTable("sessions", data.sessions.map(s => [
                 s.device_id, s.session_id, modeLabel(s.mode), s.samples, s.batches,
-                fixed(s.samples_per_batch, 1), s.bytes, fixed(s.avg_accuracy, 1, " m"),
+                fixed(s.samples_per_batch, 1), s.bytes, fixed(s.compression_ratio, 1, "×"), fixed(s.avg_accuracy, 1, " m"),
                 fixed(s.avg_latency_s, 0, " s"), fixed(s.max_latency_s, 0, " s")
               ]));
               fillTable("locations", data.recent_samples.map(s => [
@@ -285,7 +296,14 @@ def dashboard():
 
 @app.post("/api/locations")
 def locations():
-    data = request.get_json(silent=True)
+    body = request.get_data()
+    raw = body
+    try:
+        if request.headers.get("Content-Encoding", "").lower() == "gzip":
+            raw = gzip.decompress(body)
+        data = json.loads(raw.decode("utf-8"))
+    except (OSError, ValueError):
+        data = None
     if not isinstance(data, list) or any(not isinstance(row, dict) for row in data):
         return jsonify(error="Expected a JSON array of location samples"), 400
 
@@ -294,15 +312,16 @@ def locations():
     first = data[0] if data else {}
     with get_db() as connection:
         cursor = connection.execute(
-            "INSERT INTO batches (device_id, session_id, mode, received_ms, samples, bytes) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
+            "INSERT INTO batches (device_id, session_id, mode, received_ms, samples, bytes, raw_bytes) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
             (
                 device_id,
                 number(first.get("sessionId")),
                 first.get("mode"),
                 received_ms,
                 len(data),
-                request.content_length,
+                len(body),
+                len(raw),
             ),
         )
         batch_id = cursor.lastrowid
@@ -351,6 +370,7 @@ def export_sessions():
         rows = session_rows(connection)
     header = [
         "device_id", "session_id", "mode", "samples", "batches", "samples_per_batch", "bytes",
+        "raw_bytes", "compression_ratio",
         "avg_accuracy_m", "avg_latency_s", "max_latency_s", "first_captured", "last_captured",
     ]
     return csv_response(
@@ -359,7 +379,8 @@ def export_sessions():
         [
             [
                 r["device_id"], r["session_id"], r["mode"], r["samples"], r["batches"],
-                r["samples_per_batch"], r["bytes"], r["avg_accuracy"], r["avg_latency_s"],
+                r["samples_per_batch"], r["bytes"], r["raw_bytes"], r["compression_ratio"],
+                r["avg_accuracy"], r["avg_latency_s"],
                 r["max_latency_s"], iso(r["first_captured"]), iso(r["last_captured"]),
             ]
             for r in rows

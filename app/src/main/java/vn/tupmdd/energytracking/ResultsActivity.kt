@@ -60,9 +60,11 @@ class ResultsActivity : AppCompatActivity() {
     private fun comparisonText(sessions: List<SessionRecorder.SessionStats>): String {
         if (sessions.isEmpty()) return "Chưa có dữ liệu."
         val order = listOf(TrackingPolicy.MODE_ECO, TrackingPolicy.MODE_BALANCED, TrackingPolicy.MODE_PRECISION)
-        return sessions.groupBy { it.mode }
-            .toSortedMap(compareBy { order.indexOf(it) })
-            .map { (mode, group) ->
+        // Gộp theo cấu hình thí nghiệm: chế độ + engine + thích ứng chuyển động.
+        return sessions.groupBy { it.configLabel }
+            .entries
+            .sortedWith(compareBy({ order.indexOf(it.value.first().mode) }, { it.key }))
+            .map { (label, group) ->
                 val hours = group.sumOf { it.hours }
                 val withCharge = group.filter { it.consumedMah != null }
                 val chargeHours = withCharge.sumOf { it.hours }
@@ -77,14 +79,19 @@ class ResultsActivity : AppCompatActivity() {
                 val gpsMs = group.sumOf { it.gpsActiveMs }
                 val totalMs = group.sumOf { it.durationMs() }
                 buildString {
-                    append("${SessionRecorder.modeLabel(mode)} · ${group.size} phiên · ${fmt(hours * 60, 0)} phút\n")
+                    append("$label · ${group.size} phiên · ${fmt(hours * 60, 0)} phút\n")
                     append("  Năng lượng: ${fmt(mahPerHour, 1)} mAh/h · Pin: ${fmt(pctPerHour, 1)} %/h\n")
                     append("  Request: ${fmt(if (hours > 0) requests / hours else null, 1)}/h")
                     append(" · ${fmt(if (ok > 0) samples.toDouble() / ok else null, 1)} mẫu/request\n")
                     append("  Vị trí: ${fmt(if (hours > 0) fixes / hours else null, 0)}/h")
                     append(" · sai số TB ${fmt(if (fixes > 0) group.sumOf { it.accuracySum } / fixes else null, 1)} m\n")
                     append("  Độ trễ TB: ${fmt(if (samples > 0) group.sumOf { it.latencySumMs } / samples / 1000.0 else null, 0)} s")
-                    append(" · GPS bật ${fmt(if (totalMs > 0) gpsMs * 100.0 / totalMs else null, 0)}% thời gian")
+                    append(" · GPS bật ${fmt(if (totalMs > 0) gpsMs * 100.0 / totalMs else null, 0)}% thời gian\n")
+                    val compressed = group.filter { it.rawBytes > 0 }
+                    val raw = compressed.sumOf { it.rawBytes }
+                    val sent = compressed.sumOf { it.bytesSent }
+                    append("  Đứng yên ${fmt(if (totalMs > 0) group.sumOf { it.stationaryMs } * 100.0 / totalMs else null, 0)}%")
+                    append(" · nén gzip ${ratio(if (sent > 0) raw.toDouble() / sent else null)}")
                 }
             }
             .joinToString("\n\n")
@@ -94,14 +101,18 @@ class ResultsActivity : AppCompatActivity() {
         val time = SimpleDateFormat("dd/MM HH:mm", Locale.getDefault())
         val status = if (s.endedAt == null) "đang chạy" else "kết thúc ${time.format(Date(s.endedAt))}"
         val text = buildString {
-            append("Phiên #${s.id} · ${SessionRecorder.modeLabel(s.mode)}\n")
+            append("Phiên #${s.id} · ${s.configLabel}\n")
             append("${time.format(Date(s.startedAt))} · ${fmt(s.durationMs() / 60_000.0, 1)} phút · $status\n")
             append("Pin: ${s.batteryStart ?: "--"}% → ${s.batteryEnd ?: "--"}%")
             append(" · Điện lượng: ${fmt(s.consumedMah, 1)} mAh (${fmt(s.mahPerHour, 1)} mAh/h)\n")
-            append("Vị trí: ${s.fixes} (GPS ${s.gpsFixes}, mạng ${s.networkFixes})")
+            append("Vị trí: ${s.fixes} (GPS ${s.gpsFixes}, mạng ${s.networkFixes}, fused ${s.fusedFixes})")
             append(" · sai số TB ${fmt(s.avgAccuracy, 1)} m\n")
-            append("GPS bật ${fmt(s.gpsActiveMs / 60_000.0, 1)} phút · mạng ${fmt(s.networkActiveMs / 60_000.0, 1)} phút\n")
-            append("HTTP: ${s.httpOk} thành công, ${s.httpFail} lỗi · ${s.bytesSent} byte\n")
+            append("Bật nguồn: GPS ${fmt(s.gpsActiveMs / 60_000.0, 1)} · mạng ${fmt(s.networkActiveMs / 60_000.0, 1)}")
+            append(" · fused ${fmt(s.fusedActiveMs / 60_000.0, 1)} phút\n")
+            append("Đứng yên ${fmt(s.stationaryMs / 60_000.0, 1)} phút · đánh thức ${s.motionWakeups} lần\n")
+            val bytes = if (s.rawBytes > 0) "${s.rawBytes} → ${s.bytesSent}" else "${s.bytesSent}"
+            append("HTTP: ${s.httpOk} thành công, ${s.httpFail} lỗi · $bytes byte")
+            append(" (nén ${ratio(s.compressionRatio)})\n")
             append("Đã gửi ${s.samplesSent} mẫu · ${fmt(s.samplesPerRequest, 1)} mẫu/request")
             append(" · độ trễ TB ${fmt(s.avgLatencySec, 0)} s")
         }
@@ -158,6 +169,8 @@ class ResultsActivity : AppCompatActivity() {
             }
             .show()
     }
+
+    private fun ratio(value: Double?): String = value?.let { fmt(it, 1) + "×" } ?: "--"
 
     private fun fmt(value: Double?, digits: Int): String =
         value?.let { String.format(Locale.US, "%.${digits}f", it) } ?: "--"
