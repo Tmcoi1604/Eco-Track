@@ -8,6 +8,7 @@ Tài liệu này liệt kê những gì đã **sửa** và **bổ sung** trên n
 | 1 | `a23c2b4` | Sửa nền: batch, nguồn vị trí, ngưỡng pin, gửi lại hàng đợi, lỗi giao diện |
 | 2 | `dce7e59` | Đo năng lượng theo phiên, màn hình Kết quả đo, xuất CSV, server lưu SQLite |
 | 3 | `761a6f3` | Fused Location, thích ứng chuyển động, nén gzip |
+| 4 | (commit này) | Thiết kế lại giao diện: 3 tab, thanh điều hướng giọt nước |
 
 Tổng cộng: 17 file, +2174 / −353 dòng. 7 file mới.
 
@@ -89,6 +90,26 @@ Các lỗi phát hiện và sửa trong quá trình làm:
 - Chỉ số thêm: số vị trí từ Fused, thời gian bật Fused, thời gian đứng yên, số lần được đánh thức,
   tỉ lệ nén. CSV và dashboard server có cột tương ứng.
 
+### 2.4. Giai đoạn 4: thiết kế lại giao diện
+
+Thiết kế trên Claude Design (canvas "Eco Track - Thiết kế giao diện mới"), phong cách "calm utility":
+nền sáng trung tính, thẻ trắng bo góc 20–24dp, một màu nhấn xanh lá `#0E7C5A`, icon dạng nét.
+
+- **Một activity, 3 tab**: Theo dõi / Kết quả / Cài đặt (bỏ `ResultsActivity` riêng).
+- **Thanh điều hướng giọt nước** (`LiquidBottomBar`, custom view): chỗ lõm dưới tab đang chọn, giọt
+  nước màu nhấn nằm trong chỗ lõm; khi chuyển tab, giọt nước bay theo vòng cung (1,1 giây, đường cong
+  sine), chỗ lõm cũ thu lên và chỗ lõm mới trũng xuống có nảy nhẹ. Tôn trọng tỉ lệ hoạt ảnh của hệ thống.
+- **Tab Theo dõi**: chip trạng thái (đang theo dõi / đang chờ tín hiệu / đứng yên / đã dừng), toạ độ lớn
+  kèm sai số và "N giây trước", thanh tiến độ gom batch, 3 ô số liệu, nút gạt chọn chế độ, nút
+  Bắt đầu (xanh) / Dừng (đen).
+- **Tab Kết quả**: biểu đồ thanh "Số lần gửi mỗi giờ" theo cấu hình, thẻ cấu hình gửi ít nhất, danh sách
+  phiên gần đây (bấm để xem chi tiết trong hộp thoại).
+- **Tab Cài đặt**: URL máy chủ (tự lưu khi gõ) kèm trạng thái gửi, hai công tắc thí nghiệm (chạm cả hàng
+  để bật/tắt), xuất CSV, xoá kết quả, bảng ngưỡng pin.
+- Vẽ tràn viền (edge-to-edge) có xử lý inset thanh trạng thái/điều hướng, sẵn sàng cho Android 15.
+- Service lưu toạ độ cuối dạng có cấu trúc (vĩ độ, kinh độ, sai số, thời điểm) và độ trễ gửi tối đa để
+  giao diện tự định dạng.
+
 ---
 
 ## 3. Danh sách file
@@ -101,9 +122,13 @@ Các lỗi phát hiện và sửa trong quá trình làm:
 | `LocationUploader.kt` | Gửi hàng đợi theo batch, nén gzip, ghi số liệu gửi |
 | `UploadWorker.kt` | WorkManager gửi lại khi có mạng |
 | `SessionRecorder.kt` | Ghi số liệu phiên đo, tính chỉ số, tạo CSV |
-| `ResultsActivity.kt` + `activity_results.xml` | Màn hình Kết quả đo |
+| ~~`ResultsActivity.kt` + `activity_results.xml`~~ | Màn hình Kết quả đo (Giai đoạn 2; gộp vào tab Kết quả ở Giai đoạn 4) |
 | `LocationEngine.kt` | Platform và Fused Location |
 | `res/xml/file_paths.xml` | Cấu hình FileProvider để xuất CSV |
+| `LiquidBottomBar.kt` | Thanh điều hướng giọt nước (Giai đoạn 4) |
+| `ResultsScreen.kt` | Tab Kết quả (thay `ResultsActivity`, Giai đoạn 4) |
+| `screen_track.xml`, `screen_results.xml`, `screen_settings.xml`, `item_*.xml` | Layout 3 tab (Giai đoạn 4) |
+| `values/colors.xml`, `drawable/bg_*`, `drawable/ic_*` | Bảng màu, nền thẻ, icon vector (Giai đoạn 4) |
 
 ### File sửa
 

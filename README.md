@@ -83,13 +83,15 @@ khoảng 3,8×, còn batch 1 mẫu chỉ khoảng 1,1×.
 - Hiển thị nguồn vị trí, chu kỳ, kích thước batch, số batch đã gửi trong phiên và số mẫu đang chờ.
 - Hiển thị tiến độ gom batch, ví dụ "Đang gom batch: 6/10 mẫu".
 - Lưu trữ hàng đợi bằng SQLite và tự gửi lại khi có mạng.
-- Đo năng lượng theo từng phiên, so sánh giữa các chế độ, xuất CSV (màn hình **Kết quả đo năng lượng**).
+- Đo năng lượng theo từng phiên, so sánh giữa các cấu hình, xuất CSV (tab **Kết quả**).
+- Giao diện 3 tab (Theo dõi / Kết quả / Cài đặt) với thanh điều hướng "giọt nước" có hoạt ảnh.
 
 ## 3.1. Cấu trúc mã nguồn
 
 | File | Vai trò |
 |---|---|
-| `MainActivity.kt` | Giao diện, xin quyền, bắt đầu/dừng service |
+| `MainActivity.kt` | Một activity, 3 tab: Theo dõi (trạng thái, chế độ, Bắt đầu/Dừng), Cài đặt (máy chủ, công tắc thí nghiệm); xin quyền |
+| `LiquidBottomBar.kt` | Thanh điều hướng giọt nước: chỗ lõm và giọt nước có hoạt ảnh khi chuyển tab |
 | `TrackingService.kt` | Foreground service: đăng ký vị trí, ghi hàng đợi, quyết định khi nào gửi |
 | `TrackingPolicy.kt` | Tính tham số (nguồn, chu kỳ, batch, độ trễ) từ chế độ và mức pin |
 | `LocationUploader.kt` | Gửi hàng đợi lên máy chủ theo batch (dùng chung cho service và worker) |
@@ -97,7 +99,7 @@ khoảng 3,8×, còn batch 1 mẫu chỉ khoảng 1,1×.
 | `LocationEngine.kt` | Hai cách lấy vị trí: `PlatformEngine` (LocationManager) và `FusedEngine` (Google Play Services) |
 | `LocationDatabase.kt` | SQLite: hàng đợi vị trí và bảng phiên đo |
 | `SessionRecorder.kt` | Ghi số liệu đo của từng phiên, tính chỉ số, tạo CSV |
-| `ResultsActivity.kt` | Màn hình kết quả đo: so sánh theo chế độ, danh sách phiên, xuất CSV |
+| `ResultsScreen.kt` | Tab Kết quả: biểu đồ số lần gửi theo cấu hình, cấu hình gửi ít nhất, phiên gần đây, xuất CSV |
 | `server.py` | Máy chủ Flask: nhận batch, lưu SQLite, dashboard, xuất CSV |
 
 ## 3.2. Đo lường năng lượng
@@ -115,7 +117,7 @@ Mỗi lần bấm **Bắt đầu theo dõi** app mở một **phiên đo**. Mỗ
 | Truyền dữ liệu | Số request thành công/lỗi, request/giờ, byte trước/sau nén gzip | `LocationUploader` |
 | Truyền dữ liệu | Số mẫu/request, độ trễ trung bình (ghi nhận → gửi thành công) | `LocationUploader` |
 
-Màn hình **Kết quả đo năng lượng** hiện bảng so sánh theo cấu hình (gộp các phiên cùng chế độ, nguồn
+Tab **Kết quả** hiện biểu đồ số lần gửi mỗi giờ, bảng so sánh theo cấu hình (gộp các phiên cùng chế độ, nguồn
 vị trí và thích ứng, chuẩn hoá theo giờ) và chi tiết từng phiên. Nút **Xuất CSV** chia sẻ file
 `eco_track_sessions_<thời gian>.csv` để phân tích bằng Excel/Python.
 
@@ -151,7 +153,7 @@ Lưu ý:
 
    Hoặc xuất `adb bugreport` rồi mở bằng [Battery Historian](https://github.com/google/battery-historian)
    để xem thời gian bật GPS, radio di động, wakelock.
-5. Xuất CSV từ app (**Kết quả đo năng lượng → Xuất CSV**) và từ máy chủ (`/api/export/sessions.csv`).
+5. Xuất CSV từ app (tab **Kết quả** → nút tải xuống, hoặc **Cài đặt → Xuất CSV**) và từ máy chủ (`/api/export/sessions.csv`).
 6. So sánh các chế độ theo bộ ba **năng lượng (mAh/h, %/h) ↔ độ chính xác (sai số TB) ↔ độ trễ (giây)**.
 
 ## 4. Yêu cầu môi trường

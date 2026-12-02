@@ -45,6 +45,11 @@ class TrackingService : Service() {
         const val PREF_BATCH_SIZE = "tracking_batch_size"
         const val PREF_STATIONARY = "tracking_stationary"
         const val PREF_SESSION_ID = "current_session_id"
+        const val PREF_MAX_LATENCY_S = "tracking_max_latency_s"
+        const val PREF_LAST_LAT = "last_fix_lat"
+        const val PREF_LAST_LON = "last_fix_lon"
+        const val PREF_LAST_ACCURACY = "last_fix_accuracy"
+        const val PREF_LAST_FIX_AT = "last_fix_at"
         const val PREF_BATCHES = LocationUploader.PREF_BATCHES
         const val PREF_QUEUE = LocationUploader.PREF_QUEUE
         const val PREF_SERVER_STATUS = LocationUploader.PREF_SERVER_STATUS
@@ -498,6 +503,7 @@ class TrackingService : Service() {
             .putInt(PREF_BATCH_SIZE, policy.batchSize)
             .putString(PREF_PROVIDER, sourceLabel(policy))
             .putBoolean(PREF_STATIONARY, policy.stationary)
+            .putInt(PREF_MAX_LATENCY_S, (policy.maxLatencyMs / 1000).toInt())
             .apply()
     }
 
@@ -578,6 +584,13 @@ class TrackingService : Service() {
     }
 
     private fun broadcastLocation(location: Location, label: String) {
+        // Lưu dạng có cấu trúc để giao diện tự định dạng (toạ độ, sai số, "N giây trước").
+        prefs.edit()
+            .putString(PREF_LAST_LAT, location.latitude.toString())
+            .putString(PREF_LAST_LON, location.longitude.toString())
+            .putFloat(PREF_LAST_ACCURACY, location.accuracy)
+            .putLong(PREF_LAST_FIX_AT, capturedAtOf(location))
+            .apply()
         broadcastLocationText(
             "$label\nVĩ độ: %.5f\nKinh độ: %.5f\nĐộ chính xác: %.1f m"
                 .format(location.latitude, location.longitude, location.accuracy)

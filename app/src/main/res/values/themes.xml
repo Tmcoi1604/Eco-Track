@@ -1,15 +1,87 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="Theme.EnergyTracking" parent="Theme.Material3.Light.NoActionBar">
-        <item name="colorPrimary">#0D8A68</item>
-        <item name="colorPrimaryContainer">#D8F7EB</item>
+        <item name="colorPrimary">@color/eco_accent</item>
+        <item name="colorPrimaryContainer">@color/eco_accent_soft</item>
         <item name="colorOnPrimary">#FFFFFF</item>
-        <item name="colorSurface">#FFFFFF</item>
-        <item name="colorOnSurface">#10251F</item>
-        <item name="android:colorBackground">#F4F7F6</item>
-        <item name="android:statusBarColor">#F4F7F6</item>
+        <item name="colorSurface">@color/eco_surface</item>
+        <item name="colorOnSurface">@color/eco_text</item>
+        <item name="colorOnSurfaceVariant">@color/eco_muted</item>
+        <item name="colorOutline">@color/eco_input_stroke</item>
+        <item name="colorError">@color/eco_danger</item>
+        <item name="android:colorBackground">@color/eco_bg</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:windowLightStatusBar">true</item>
-        <item name="android:navigationBarColor">#F4F7F6</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:fontFamily">sans-serif</item>
+    </style>
+
+    <!-- Kiểu chữ -->
+    <style name="Eco.Title" parent="">
+        <item name="android:textSize">24sp</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:textColor">@color/eco_text</item>
+        <item name="android:letterSpacing">-0.01</item>
+    </style>
+    <style name="Eco.Subtitle" parent="">
+        <item name="android:textSize">13sp</item>
+        <item name="android:textColor">@color/eco_muted</item>
+    </style>
+    <style name="Eco.SectionTitle" parent="">
+        <item name="android:textSize">16sp</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:textColor">@color/eco_text</item>
+    </style>
+    <style name="Eco.Overline" parent="">
+        <item name="android:textSize">12sp</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:textColor">@color/eco_muted</item>
+        <item name="android:letterSpacing">0.05</item>
+        <item name="android:textAllCaps">true</item>
+    </style>
+    <style name="Eco.Body" parent="">
+        <item name="android:textSize">14sp</item>
+        <item name="android:textColor">@color/eco_text</item>
+    </style>
+    <style name="Eco.Caption" parent="">
+        <item name="android:textSize">12sp</item>
+        <item name="android:textColor">@color/eco_muted</item>
+        <item name="android:lineSpacingExtra">2sp</item>
+    </style>
+    <style name="Eco.TileLabel" parent="">
+        <item name="android:textSize">12sp</item>
+        <item name="android:textColor">@color/eco_muted</item>
+    </style>
+    <style name="Eco.TileValue" parent="">
+        <item name="android:textSize">18sp</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:textColor">@color/eco_text</item>
+        <item name="android:fontFeatureSettings">tnum</item>
+    </style>
+
+    <!-- Thẻ và ô số liệu -->
+    <style name="Eco.Card" parent="">
+        <item name="android:background">@drawable/bg_card</item>
+        <item name="android:elevation">1dp</item>
+        <item name="android:padding">20dp</item>
+    </style>
+    <style name="Eco.Tile" parent="">
+        <item name="android:background">@drawable/bg_tile</item>
+        <item name="android:padding">12dp</item>
+        <item name="android:orientation">vertical</item>
+    </style>
+
+    <!-- Nút gạt chọn chế độ -->
+    <style name="Eco.Segment" parent="">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_height">44dp</item>
+        <item name="android:layout_weight">1</item>
+        <item name="android:button">@null</item>
+        <item name="android:gravity">center</item>
+        <item name="android:background">@drawable/bg_segment_item</item>
+        <item name="android:textColor">@color/segment_text</item>
+        <item name="android:textSize">14sp</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
     </style>
 </resources>
