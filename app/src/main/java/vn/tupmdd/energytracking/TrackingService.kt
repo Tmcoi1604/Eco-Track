@@ -18,6 +18,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import java.util.concurrent.ExecutorService
@@ -37,6 +38,7 @@ class TrackingService : Service(), LocationListener {
         const val PREF_INTERVAL = "tracking_interval"
         const val PREF_PROVIDER = "tracking_provider"
         const val PREF_BATCH_SIZE = "tracking_batch_size"
+        const val PREF_SESSION_ID = "current_session_id"
         const val PREF_BATCHES = LocationUploader.PREF_BATCHES
         const val PREF_QUEUE = LocationUploader.PREF_QUEUE
         const val PREF_SERVER_STATUS = LocationUploader.PREF_SERVER_STATUS
@@ -57,6 +59,12 @@ class TrackingService : Service(), LocationListener {
     private var isRunning = false
     private var hasFix = false
     private var lastStatus: String? = null
+
+    /** Phiên đo hiện tại; mỗi phiên chỉ có một chế độ. */
+    private var sessionId: Long? = null
+    private var sessionMode: String? = null
+    private var activeProvider: String? = null
+    private var providerSince = 0L
 
     /** Chỉ truy cập trên uploadExecutor. */
     private var lastUploadFailureAt = 0L
@@ -117,6 +125,7 @@ class TrackingService : Service(), LocationListener {
             isRunning = true
             hasFix = false
             gpsFallback = false
+            SessionRecorder.closeDangling(this)
             prefs.edit()
                 .putBoolean(PREF_IS_TRACKING, true)
                 .putInt(PREF_BATCHES, 0)
@@ -130,6 +139,7 @@ class TrackingService : Service(), LocationListener {
     override fun onDestroy() {
         isRunning = false
         locationManager.removeUpdates(this)
+        endSession()
         mainHandler.removeCallbacks(latencyCheck)
         mainHandler.removeCallbacks(noFixFallback)
         prefs.unregisterOnSharedPreferenceChangeListener(prefsListener)
@@ -156,6 +166,8 @@ class TrackingService : Service(), LocationListener {
         } else {
             resolved
         }
+        // Đổi chế độ giữa chừng: kết thúc phiên đo cũ, mở phiên mới.
+        ensureSession(mode)
         val previous = policy
         policy = next
         if (forceRestart || previous == null || previous.key != next.key) {
@@ -164,8 +176,35 @@ class TrackingService : Service(), LocationListener {
         publishPolicy(next)
     }
 
+    private fun ensureSession(mode: String) {
+        if (sessionId != null && sessionMode == mode) return
+        endSession()
+        val id = SessionRecorder.start(this, mode)
+        sessionId = id
+        sessionMode = mode
+        prefs.edit().putLong(PREF_SESSION_ID, id).apply()
+    }
+
+    private fun endSession() {
+        accountProviderTime()
+        sessionId?.let { SessionRecorder.end(this, it) }
+        sessionId = null
+        sessionMode = null
+    }
+
+    /** Cộng thời gian provider hiện tại đã bật vào phiên (để so sánh thời gian bật GPS). */
+    private fun accountProviderTime() {
+        val id = sessionId
+        val provider = activeProvider
+        if (id != null && provider != null) {
+            SessionRecorder.addProviderTime(this, id, provider, SystemClock.elapsedRealtime() - providerSince)
+        }
+        activeProvider = null
+    }
+
     private fun restartLocationUpdates(policy: TrackingPolicy) {
         locationManager.removeUpdates(this)
+        accountProviderTime()
         mainHandler.removeCallbacks(noFixFallback)
         hasFix = false
         if (!hasLocationPermission()) {
@@ -188,6 +227,8 @@ class TrackingService : Service(), LocationListener {
                 this,
                 Looper.getMainLooper()
             )
+            activeProvider = provider
+            providerSince = SystemClock.elapsedRealtime()
             val last = locationManager.getLastKnownLocation(provider)
             if (last != null) {
                 broadcastLocation(last, "Vị trí gần nhất")
@@ -222,8 +263,11 @@ class TrackingService : Service(), LocationListener {
             location.accuracy,
             location.altitude,
             location.speed,
-            System.currentTimeMillis()
+            System.currentTimeMillis(),
+            sessionId,
+            location.provider
         )
+        sessionId?.let { SessionRecorder.recordFix(this, it, location.provider, location.accuracy) }
         if (!hasFix) {
             hasFix = true
             mainHandler.removeCallbacks(noFixFallback)
@@ -305,6 +349,7 @@ class TrackingService : Service(), LocationListener {
     private fun stopTracking() {
         isRunning = false
         locationManager.removeUpdates(this)
+        endSession()
         mainHandler.removeCallbacks(latencyCheck)
         mainHandler.removeCallbacks(noFixFallback)
         prefs.edit().putBoolean(PREF_IS_TRACKING, false).apply()

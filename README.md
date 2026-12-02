@@ -49,6 +49,7 @@ Các cơ chế tối ưu:
 - Hiển thị nguồn vị trí, chu kỳ, kích thước batch, số batch đã gửi trong phiên và số mẫu đang chờ.
 - Hiển thị tiến độ gom batch, ví dụ "Đang gom batch: 6/10 mẫu".
 - Lưu trữ hàng đợi bằng SQLite và tự gửi lại khi có mạng.
+- Đo năng lượng theo từng phiên, so sánh giữa các chế độ, xuất CSV (màn hình **Kết quả đo năng lượng**).
 
 ## 3.1. Cấu trúc mã nguồn
 
@@ -59,7 +60,57 @@ Các cơ chế tối ưu:
 | `TrackingPolicy.kt` | Tính tham số (nguồn, chu kỳ, batch, độ trễ) từ chế độ và mức pin |
 | `LocationUploader.kt` | Gửi hàng đợi lên máy chủ theo batch (dùng chung cho service và worker) |
 | `UploadWorker.kt` | WorkManager gửi lại khi có mạng |
-| `LocationDatabase.kt` | Hàng đợi SQLite |
+| `LocationDatabase.kt` | SQLite: hàng đợi vị trí và bảng phiên đo |
+| `SessionRecorder.kt` | Ghi số liệu đo của từng phiên, tính chỉ số, tạo CSV |
+| `ResultsActivity.kt` | Màn hình kết quả đo: so sánh theo chế độ, danh sách phiên, xuất CSV |
+| `server.py` | Máy chủ Flask: nhận batch, lưu SQLite, dashboard, xuất CSV |
+
+## 3.2. Đo lường năng lượng
+
+Mỗi lần bấm **Bắt đầu theo dõi** app mở một **phiên đo**. Mỗi phiên chỉ có một chế độ: nếu đổi chế
+độ khi đang theo dõi, app kết thúc phiên cũ và mở phiên mới. Các chỉ số được ghi:
+
+| Nhóm | Chỉ số | Nguồn dữ liệu |
+|---|---|---|
+| Năng lượng | % pin đầu/cuối, %/giờ | `ACTION_BATTERY_CHANGED` |
+| Năng lượng | Điện lượng tiêu thụ (mAh), mAh/giờ | `BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER` |
+| Định vị | Số lần lấy vị trí (GPS/mạng), sai số trung bình | `onLocationChanged` |
+| Định vị | Thời gian bật GPS / nguồn mạng | thời điểm đăng ký và huỷ cập nhật vị trí |
+| Truyền dữ liệu | Số request thành công/lỗi, request/giờ, byte đã gửi | `LocationUploader` |
+| Truyền dữ liệu | Số mẫu/request, độ trễ trung bình (ghi nhận → gửi thành công) | `LocationUploader` |
+
+Màn hình **Kết quả đo năng lượng** hiện bảng so sánh theo chế độ (gộp các phiên cùng chế độ, chuẩn
+hoá theo giờ) và chi tiết từng phiên. Nút **Xuất CSV** chia sẻ file
+`eco_track_sessions_<thời gian>.csv` để phân tích bằng Excel/Python.
+
+Lưu ý:
+
+- Trên máy ảo, bộ đếm điện lượng đứng yên (luôn 10000 µAh) nên mAh = 0; % pin chỉ đổi khi giả lập
+  bằng `adb shell dumpsys battery set level <n>`. Số liệu năng lượng chỉ có ý nghĩa trên **điện thoại thật**.
+- Một số máy không hỗ trợ `CHARGE_COUNTER`; khi đó cột mAh để trống, dùng % pin thay thế.
+- Khi đang sạc, số liệu pin không có ý nghĩa: hãy rút sạc trong suốt phiên đo.
+
+## 3.3. Quy trình thí nghiệm đề xuất
+
+1. Sạc đầy điện thoại, rút sạc, tắt các ứng dụng chạy nền khác, giữ nguyên độ sáng màn hình (hoặc tắt màn hình).
+2. Reset thống kê pin của hệ thống (cần cắm USB debug):
+
+   ```powershell
+   adb shell dumpsys batterystats --reset
+   ```
+
+3. Chạy lần lượt từng chế độ với **cùng một quãng đường và cùng thời lượng** (ví dụ 30–60 phút mỗi
+   chế độ, đi bộ hoặc đi xe cùng tuyến). Có thể lặp lại 2–3 lần mỗi chế độ.
+4. Sau mỗi chế độ, lưu thống kê của hệ thống để đối chiếu:
+
+   ```powershell
+   adb shell dumpsys batterystats vn.tupmdd.energytracking > batterystats_<chế độ>.txt
+   ```
+
+   Hoặc xuất `adb bugreport` rồi mở bằng [Battery Historian](https://github.com/google/battery-historian)
+   để xem thời gian bật GPS, radio di động, wakelock.
+5. Xuất CSV từ app (**Kết quả đo năng lượng → Xuất CSV**) và từ máy chủ (`/api/export/sessions.csv`).
+6. So sánh các chế độ theo bộ ba **năng lượng (mAh/h, %/h) ↔ độ chính xác (sai số TB) ↔ độ trễ (giây)**.
 
 ## 4. Yêu cầu môi trường
 
@@ -123,6 +174,13 @@ python -m pip install flask
 python server.py
 ```
 
+Máy chủ lưu dữ liệu vào file SQLite `eco_track_server.db` cạnh `server.py` (không đưa lên git), nên
+tắt máy chủ không mất dữ liệu. Chạy `python server.py --reset` để xoá dữ liệu cũ trước một đợt thí
+nghiệm mới. Dashboard hiện thống kê theo từng phiên (số mẫu, batch, byte, sai số, độ trễ). Xuất dữ liệu:
+
+- `GET /api/export/sessions.csv`: tổng hợp theo phiên.
+- `GET /api/export/samples.csv`: toàn bộ mẫu vị trí.
+
 Định dạng payload JSON:
 
 ```json
@@ -133,7 +191,13 @@ python server.py
     "accuracy": 12.5,
     "altitude": 8.0,
     "speed": 1.2,
-    "capturedAt": 1730000000000
+    "capturedAt": 1730000000000,
+    "sessionId": 3,
+    "mode": "eco",
+    "provider": "network"
   }
 ]
 ```
+
+Header `X-Device-Id` chứa mã ngẫu nhiên của điện thoại để máy chủ phân biệt phiên của các máy khác
+nhau. Các trường `sessionId`, `mode`, `provider` và header đều không bắt buộc.

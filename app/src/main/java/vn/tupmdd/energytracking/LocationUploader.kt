@@ -14,6 +14,16 @@ object LocationUploader {
     const val PREF_BATCHES = "sent_batches"
     const val PREF_QUEUE = "queued_locations"
     const val PREF_SERVER_STATUS = "server_status"
+    const val PREF_DEVICE_ID = "device_id"
+
+    /** Mã ngẫu nhiên của máy, để máy chủ phân biệt phiên của các điện thoại khác nhau. */
+    fun deviceId(context: Context): String {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        prefs.getString(PREF_DEVICE_ID, null)?.let { return it }
+        val id = java.util.UUID.randomUUID().toString().substring(0, 8)
+        prefs.edit().putString(PREF_DEVICE_ID, id).apply()
+        return id
+    }
 
     data class Result(val sentBatches: Int, val sentSamples: Int, val error: String?) {
         val failed: Boolean get() = error != null
@@ -41,22 +51,26 @@ object LocationUploader {
             val queued = database.count()
             if (queued == 0 || (!flushAll && queued < size)) break
 
-            val (json, ids) = database.takeBatch(size)
-            if (ids.isEmpty()) break
+            val batch = database.takeBatch(size)
+            if (batch.ids.isEmpty()) break
 
-            val error = post(url, json.toString())
+            val body = batch.json.toString().toByteArray(Charsets.UTF_8)
+            val error = post(url, body, deviceId(context))
+            SessionRecorder.recordUpload(
+                context, batch, body.size.toLong(), ok = error == null, sentAt = System.currentTimeMillis()
+            )
             if (error != null) {
                 return finish(context, Result(batches, samples, error))
             }
-            database.deleteIds(ids)
+            database.deleteIds(batch.ids)
             batches++
-            samples += ids.size
+            samples += batch.ids.size
             prefs.edit().putInt(PREF_BATCHES, prefs.getInt(PREF_BATCHES, 0) + 1).apply()
         }
         return finish(context, Result(batches, samples, null))
     }
 
-    private fun post(url: String, body: String): String? = try {
+    private fun post(url: String, body: ByteArray, deviceId: String): String? = try {
         val connection = URL(url).openConnection() as HttpURLConnection
         try {
             connection.requestMethod = "POST"
@@ -64,7 +78,9 @@ object LocationUploader {
             connection.connectTimeout = 8_000
             connection.readTimeout = 8_000
             connection.setRequestProperty("Content-Type", "application/json")
-            connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            connection.setRequestProperty("X-Device-Id", deviceId)
+            connection.setFixedLengthStreamingMode(body.size)
+            connection.outputStream.use { it.write(body) }
             val code = connection.responseCode
             if (code in 200..299) null else "Máy chủ trả về lỗi HTTP $code"
         } finally {

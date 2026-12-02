@@ -96,6 +96,9 @@ class MainActivity : AppCompatActivity() {
         findViewById<MaterialButton>(R.id.startStopButton).setOnClickListener {
             if (isTracking) stopTracking() else requestPermissionsAndStart()
         }
+        findViewById<MaterialButton>(R.id.resultsButton).setOnClickListener {
+            startActivity(Intent(this, ResultsActivity::class.java))
+        }
     }
 
     override fun onStart() {

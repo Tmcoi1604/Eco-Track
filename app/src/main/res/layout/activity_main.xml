@@ -169,5 +169,14 @@
             android:layout_marginTop="16dp"
             android:text="Bắt đầu theo dõi"
             app:cornerRadius="14dp" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/resultsButton"
+            style="@style/Widget.Material3.Button.OutlinedButton"
+            android:layout_width="match_parent"
+            android:layout_height="52dp"
+            android:layout_marginTop="8dp"
+            android:text="Kết quả đo năng lượng"
+            app:cornerRadius="14dp" />
     </LinearLayout>
 </ScrollView>

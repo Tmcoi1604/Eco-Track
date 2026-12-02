@@ -1,0 +1,264 @@
+package vn.tupmdd.energytracking
+
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.database.Cursor
+import android.location.LocationManager
+import android.os.BatteryManager
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/**
+ * Ghi số liệu đo cho từng phiên theo dõi. Mỗi phiên ứng với MỘT chế độ: đổi chế độ
+ * giữa chừng sẽ kết thúc phiên cũ và mở phiên mới, để số liệu so sánh được.
+ */
+object SessionRecorder {
+
+    data class BatteryReading(val percent: Int?, val chargeUah: Long?)
+
+    data class SessionStats(
+        val id: Long,
+        val mode: String,
+        val startedAt: Long,
+        val endedAt: Long?,
+        val batteryStart: Int?,
+        val batteryEnd: Int?,
+        val chargeStartUah: Long?,
+        val chargeEndUah: Long?,
+        val fixes: Int,
+        val gpsFixes: Int,
+        val networkFixes: Int,
+        val accuracySum: Double,
+        val gpsActiveMs: Long,
+        val networkActiveMs: Long,
+        val httpOk: Int,
+        val httpFail: Int,
+        val bytesSent: Long,
+        val samplesSent: Int,
+        val latencySumMs: Long
+    ) {
+        fun durationMs(now: Long = System.currentTimeMillis()): Long = (endedAt ?: now) - startedAt
+        val hours: Double get() = durationMs() / 3_600_000.0
+
+        /** Điện lượng tiêu thụ (mAh) theo bộ đếm của pin, null nếu máy không hỗ trợ. */
+        val consumedMah: Double?
+            get() = if (chargeStartUah != null && chargeEndUah != null) {
+                (chargeStartUah - chargeEndUah) / 1000.0
+            } else {
+                null
+            }
+
+        val mahPerHour: Double? get() = consumedMah?.let { if (hours > 0) it / hours else null }
+
+        val batteryDrop: Int?
+            get() = if (batteryStart != null && batteryEnd != null) batteryStart - batteryEnd else null
+
+        val percentPerHour: Double? get() = batteryDrop?.let { if (hours > 0) it / hours else null }
+        val avgAccuracy: Double? get() = if (fixes > 0) accuracySum / fixes else null
+        val avgLatencySec: Double? get() = if (samplesSent > 0) latencySumMs / samplesSent / 1000.0 else null
+        val requests: Int get() = httpOk + httpFail
+        val samplesPerRequest: Double? get() = if (httpOk > 0) samplesSent.toDouble() / httpOk else null
+        val requestsPerHour: Double? get() = if (hours > 0) requests / hours else null
+        val gpsActiveRatio: Double?
+            get() = durationMs().takeIf { it > 0 }?.let { gpsActiveMs.toDouble() / it }
+    }
+
+    fun readBattery(context: Context): BatteryReading {
+        val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val level = intent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+        val scale = intent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
+        val percent = if (level >= 0 && scale > 0) level * 100 / scale else null
+        val manager = context.getSystemService(BatteryManager::class.java)
+        val charge = manager?.getLongProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER)
+        // Máy không hỗ trợ trả về Long.MIN_VALUE hoặc 0.
+        val chargeUah = charge?.takeIf { it != Long.MIN_VALUE && it > 0 }
+        return BatteryReading(percent, chargeUah)
+    }
+
+    private fun db(context: Context) = LocationDatabase.getInstance(context).writableDatabase
+
+    fun start(context: Context, mode: String): Long {
+        val battery = readBattery(context)
+        val values = ContentValues().apply {
+            put("mode", mode)
+            put("started_at", System.currentTimeMillis())
+            put("battery_start", battery.percent)
+            put("charge_start_uah", battery.chargeUah)
+        }
+        return db(context).insert("sessions", null, values)
+    }
+
+    fun end(context: Context, sessionId: Long) {
+        val battery = readBattery(context)
+        val values = ContentValues().apply {
+            put("ended_at", System.currentTimeMillis())
+            put("battery_end", battery.percent)
+            put("charge_end_uah", battery.chargeUah)
+        }
+        db(context).update("sessions", values, "id = ? AND ended_at IS NULL", arrayOf(sessionId.toString()))
+    }
+
+    /** Đóng các phiên bị bỏ dở (ví dụ app bị hệ thống tắt) để số liệu không treo mãi. */
+    fun closeDangling(context: Context) {
+        db(context).execSQL(
+            "UPDATE sessions SET ended_at = started_at WHERE ended_at IS NULL AND fixes = 0"
+        )
+        val battery = readBattery(context)
+        val values = ContentValues().apply {
+            put("ended_at", System.currentTimeMillis())
+            put("battery_end", battery.percent)
+            put("charge_end_uah", battery.chargeUah)
+        }
+        db(context).update("sessions", values, "ended_at IS NULL", null)
+    }
+
+    fun recordFix(context: Context, sessionId: Long, provider: String?, accuracy: Float) {
+        val providerColumn = when (provider) {
+            LocationManager.GPS_PROVIDER -> ", gps_fixes = gps_fixes + 1"
+            LocationManager.NETWORK_PROVIDER -> ", network_fixes = network_fixes + 1"
+            else -> ""
+        }
+        db(context).execSQL(
+            "UPDATE sessions SET fixes = fixes + 1, accuracy_sum = accuracy_sum + ?$providerColumn WHERE id = ?",
+            arrayOf<Any>(accuracy.toDouble(), sessionId)
+        )
+    }
+
+    fun addProviderTime(context: Context, sessionId: Long, provider: String?, ms: Long) {
+        val column = when (provider) {
+            LocationManager.GPS_PROVIDER -> "gps_active_ms"
+            LocationManager.NETWORK_PROVIDER -> "network_active_ms"
+            else -> return
+        }
+        if (ms <= 0) return
+        db(context).execSQL(
+            "UPDATE sessions SET $column = $column + ? WHERE id = ?",
+            arrayOf<Any>(ms, sessionId)
+        )
+    }
+
+    /**
+     * Ghi một lần gọi HTTP. Request và số byte tính cho phiên của mẫu đầu tiên trong
+     * batch; số mẫu đã gửi và độ trễ tính cho đúng phiên của từng mẫu.
+     */
+    fun recordUpload(context: Context, batch: LocationDatabase.Batch, bytes: Long, ok: Boolean, sentAt: Long) {
+        val database = db(context)
+        val owner = batch.sessionIds.firstOrNull { it != null } ?: return
+        database.beginTransaction()
+        try {
+            if (ok) {
+                database.execSQL(
+                    "UPDATE sessions SET http_ok = http_ok + 1, bytes_sent = bytes_sent + ? WHERE id = ?",
+                    arrayOf<Any>(bytes, owner)
+                )
+                batch.sessionIds.indices
+                    .filter { batch.sessionIds[it] != null }
+                    .groupBy { batch.sessionIds[it]!! }
+                    .forEach { (sessionId, indexes) ->
+                        val latency = indexes.sumOf { sentAt - batch.capturedAt[it] }
+                        database.execSQL(
+                            "UPDATE sessions SET samples_sent = samples_sent + ?, " +
+                                "latency_sum_ms = latency_sum_ms + ? WHERE id = ?",
+                            arrayOf<Any>(indexes.size, latency, sessionId)
+                        )
+                    }
+            } else {
+                database.execSQL(
+                    "UPDATE sessions SET http_fail = http_fail + 1 WHERE id = ?",
+                    arrayOf<Any>(owner)
+                )
+            }
+            database.setTransactionSuccessful()
+        } finally {
+            database.endTransaction()
+        }
+    }
+
+    fun get(context: Context, sessionId: Long): SessionStats? =
+        query(context, "WHERE id = ?", arrayOf(sessionId.toString())).firstOrNull()
+
+    fun list(context: Context): List<SessionStats> =
+        query(context, "WHERE fixes > 0 OR ended_at IS NULL", null)
+
+    fun clear(context: Context) {
+        db(context).delete("sessions", "ended_at IS NOT NULL", null)
+    }
+
+    private fun query(context: Context, where: String, args: Array<String>?): List<SessionStats> {
+        val result = mutableListOf<SessionStats>()
+        LocationDatabase.getInstance(context).readableDatabase.rawQuery(
+            "SELECT id, mode, started_at, ended_at, battery_start, battery_end, " +
+                "charge_start_uah, charge_end_uah, fixes, gps_fixes, network_fixes, accuracy_sum, " +
+                "gps_active_ms, network_active_ms, http_ok, http_fail, bytes_sent, samples_sent, " +
+                "latency_sum_ms FROM sessions $where ORDER BY id DESC",
+            args
+        ).use { c ->
+            while (c.moveToNext()) {
+                result += SessionStats(
+                    id = c.getLong(0),
+                    mode = c.getString(1),
+                    startedAt = c.getLong(2),
+                    endedAt = c.longOrNull(3),
+                    batteryStart = c.intOrNull(4),
+                    batteryEnd = c.intOrNull(5),
+                    chargeStartUah = c.longOrNull(6),
+                    chargeEndUah = c.longOrNull(7),
+                    fixes = c.getInt(8),
+                    gpsFixes = c.getInt(9),
+                    networkFixes = c.getInt(10),
+                    accuracySum = c.getDouble(11),
+                    gpsActiveMs = c.getLong(12),
+                    networkActiveMs = c.getLong(13),
+                    httpOk = c.getInt(14),
+                    httpFail = c.getInt(15),
+                    bytesSent = c.getLong(16),
+                    samplesSent = c.getInt(17),
+                    latencySumMs = c.getLong(18)
+                )
+            }
+        }
+        return result
+    }
+
+    private fun Cursor.longOrNull(i: Int): Long? = if (isNull(i)) null else getLong(i)
+    private fun Cursor.intOrNull(i: Int): Int? = if (isNull(i)) null else getInt(i)
+
+    fun modeLabel(mode: String): String = when (mode) {
+        TrackingPolicy.MODE_PRECISION -> "Chi tiết"
+        TrackingPolicy.MODE_BALANCED -> "Cân bằng"
+        else -> "Tiết kiệm"
+    }
+
+    fun toCsv(sessions: List<SessionStats>): String {
+        val time = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
+        fun num(value: Double?) = value?.let { String.format(Locale.US, "%.3f", it) } ?: ""
+        val header = listOf(
+            "session_id", "mode", "started_at", "ended_at", "duration_min",
+            "battery_start_pct", "battery_end_pct", "battery_drop_pct", "battery_pct_per_hour",
+            "charge_start_uah", "charge_end_uah", "consumed_mah", "mah_per_hour",
+            "fixes", "gps_fixes", "network_fixes", "avg_accuracy_m",
+            "gps_active_min", "network_active_min", "gps_active_ratio",
+            "http_ok", "http_fail", "requests_per_hour", "bytes_sent",
+            "samples_sent", "samples_per_request", "avg_latency_s"
+        )
+        val lines = sessions.sortedBy { it.id }.map { s ->
+            listOf(
+                s.id.toString(), s.mode, time.format(Date(s.startedAt)),
+                s.endedAt?.let { time.format(Date(it)) } ?: "",
+                num(s.durationMs() / 60_000.0),
+                s.batteryStart?.toString() ?: "", s.batteryEnd?.toString() ?: "",
+                s.batteryDrop?.toString() ?: "", num(s.percentPerHour),
+                s.chargeStartUah?.toString() ?: "", s.chargeEndUah?.toString() ?: "",
+                num(s.consumedMah), num(s.mahPerHour),
+                s.fixes.toString(), s.gpsFixes.toString(), s.networkFixes.toString(), num(s.avgAccuracy),
+                num(s.gpsActiveMs / 60_000.0), num(s.networkActiveMs / 60_000.0), num(s.gpsActiveRatio),
+                s.httpOk.toString(), s.httpFail.toString(), num(s.requestsPerHour), s.bytesSent.toString(),
+                s.samplesSent.toString(), num(s.samplesPerRequest), num(s.avgLatencySec)
+            ).joinToString(",")
+        }
+        return (listOf(header.joinToString(",")) + lines).joinToString("\n") + "\n"
+    }
+}
