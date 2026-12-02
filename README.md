@@ -8,41 +8,64 @@ Eco Track là ứng dụng Android mô phỏng một hệ thống theo dõi vị
 
 ## 2. Mô tả các phương án tối ưu
 
-| Phương án | Chu kỳ lấy vị trí | Khoảng cách tối thiểu | Batch mặc định | Mục tiêu |
-|---|---:|---:|---:|---|
-| Tiết kiệm | 30 giây | 50 m | 25 mẫu | Giảm bật GPS và số lần truyền mạng |
-| Cân bằng | 15 giây | 25 m | 10 mẫu | Cân bằng độ chính xác và năng lượng |
-| Chi tiết | 5 giây | 5 m | 1 mẫu | Ưu tiên độ chính xác cho thí nghiệm |
+| Phương án | Nguồn vị trí | Chu kỳ | Khoảng cách tối thiểu | Batch | Độ trễ gửi tối đa | Mục tiêu |
+|---|---|---:|---:|---:|---:|---|
+| Tiết kiệm | Mạng (Wi-Fi/cell), dự phòng GPS | 30 giây | 50 m | 25 mẫu | 5 phút | Giảm bật GPS và số lần truyền mạng |
+| Cân bằng | GPS, dự phòng mạng | 15 giây | 25 m | 10 mẫu | 2 phút | Cân bằng độ chính xác và năng lượng |
+| Chi tiết | GPS, dự phòng mạng | 5 giây | 5 m | 1 mẫu | gửi ngay | Baseline: ưu tiên độ chính xác |
 
-Các cơ chế tối ưu khác:
+Ngưỡng pin (áp dụng cho mọi chế độ):
 
-- Khi pin còn 20% trở xuống, app tăng kích thước batch để giảm số lần radio mạng hoạt động.
-- Khi pin còn 15% trở xuống, app chuyển chu kỳ lấy vị trí xuống 60 giây và chỉ nhận mẫu khi di chuyển ít nhất 150 m.
-- App sử dụng dịch vụ foreground để duy trì theo dõi; thông báo cho phép người dùng dừng trực tiếp.
-- App gom vị trí theo batch thay vì gửi từng HTTP request.
+| Mức pin | Thay đổi |
+|---|---|
+| ≤ 20% | Batch tăng lên 50 mẫu, độ trễ gửi tối đa tăng gấp đôi (tối thiểu 5 phút) |
+| ≤ 15% | Chuyển sang nguồn mạng, chu kỳ 60 giây, khoảng cách 150 m, batch 50, độ trễ 10 phút |
+
+Các cơ chế tối ưu:
+
+- **Một nguồn vị trí cho mỗi chế độ**: không bật song song GPS và network provider. Nếu nguồn mạng
+  không trả vị trí trong `max(60 giây, 2 × chu kỳ)` thì app tự chuyển sang GPS cho tới hết phiên.
+- **Gom batch thật sự**: chỉ gửi khi hàng đợi đủ số mẫu của batch, HOẶC khi mẫu cũ nhất đã chờ quá
+  độ trễ tối đa. Nhờ đó radio mạng được bật ít lần hơn.
+- **Hẹn giờ theo độ trễ**: khi điện thoại đứng yên và không có vị trí mới, app vẫn tự gửi phần còn lại
+  đúng lúc hết độ trễ tối đa.
+- **Không thử lại liên tục khi lỗi**: sau một lần gửi thất bại, service nghỉ 60 giây và giao việc gửi
+  lại cho WorkManager (chờ có mạng, backoff luỹ thừa từ 30 giây).
+- **Dừng không mất dữ liệu**: khi dừng theo dõi, phần còn lại trong hàng đợi được WorkManager gửi nốt.
+- **Chỉ đăng ký lại vị trí khi cần**: sự kiện pin đến rất thường xuyên, app chỉ đăng ký lại khi ngưỡng
+  pin, chế độ hoặc nguồn vị trí thực sự đổi. Có thể đổi chế độ ngay khi đang theo dõi.
 - SQLite lưu hàng đợi khi mất mạng hoặc máy chủ chưa sẵn sàng.
-- Tần suất lấy mẫu động theo chế độ và mức pin thay vì cố định.
-- Chọn GPS hoặc network provider theo tính khả dụng của thiết bị.
-- Gửi dữ liệu không đồng bộ để không chặn luồng giao diện.
+- Dịch vụ foreground duy trì theo dõi; thông báo có nút Dừng.
+- Gửi dữ liệu trên một luồng nền riêng (single-thread executor) để không chặn giao diện và không gửi trùng.
 
 ## 3. Chức năng ứng dụng
 
-- Bắt đầu/dừng theo dõi vị trí liên tục.
-- Xin và xử lý quyền vị trí với Android 13+ notification permission.
-- Hiển thị kinh độ, vĩ độ, độ chính xác GPS.
-- Hiển thị phần trăm pin và trạng thái sạc.
+- Bắt đầu/dừng theo dõi vị trí liên tục; mở lại app vẫn hiện đúng trạng thái đang theo dõi.
+- Xin và xử lý quyền vị trí và quyền thông báo (Android 13+).
+- Hiển thị kinh độ, vĩ độ, độ chính xác.
+- Hiển thị phần trăm pin và trạng thái sạc, cập nhật trực tiếp.
 - Chuyển đổi ba chế độ: Tiết kiệm, Cân bằng, Chi tiết.
 - Cấu hình URL máy chủ nhận dữ liệu.
-- Hiển thị chu kỳ lấy mẫu hiện tại.
-- Hiển thị số batch đã gửi và số mẫu đang chờ trong hàng đợi.
-- Tự động tạm dừng lấy vị trí ở ngưỡng pin cực thấp.
-- Lưu trữ hàng đợi dữ liệu bằng SQLite khi mất kết nối.
+- Hiển thị nguồn vị trí, chu kỳ, kích thước batch, số batch đã gửi trong phiên và số mẫu đang chờ.
+- Hiển thị tiến độ gom batch, ví dụ "Đang gom batch: 6/10 mẫu".
+- Lưu trữ hàng đợi bằng SQLite và tự gửi lại khi có mạng.
+
+## 3.1. Cấu trúc mã nguồn
+
+| File | Vai trò |
+|---|---|
+| `MainActivity.kt` | Giao diện, xin quyền, bắt đầu/dừng service |
+| `TrackingService.kt` | Foreground service: đăng ký vị trí, ghi hàng đợi, quyết định khi nào gửi |
+| `TrackingPolicy.kt` | Tính tham số (nguồn, chu kỳ, batch, độ trễ) từ chế độ và mức pin |
+| `LocationUploader.kt` | Gửi hàng đợi lên máy chủ theo batch (dùng chung cho service và worker) |
+| `UploadWorker.kt` | WorkManager gửi lại khi có mạng |
+| `LocationDatabase.kt` | Hàng đợi SQLite |
 
 ## 4. Yêu cầu môi trường
 
 - Windows 10/11.
 - Android Studio phiên bản hỗ trợ Android Gradle Plugin (AGP) 9.4.0.
-- JDK 27 để chạy Gradle.
+- JDK 17 trở lên để khởi động Gradle wrapper. Gradle daemon tự tải JDK 25 theo `gradle/gradle-daemon-jvm.properties`.
 - Mã Java/Kotlin được biên dịch ở mức tương thích JVM 17 để chạy trên Android.
 - Android SDK API 35.
 - Máy ảo Android hoặc điện thoại Android 7.0 (API 24) trở lên.
@@ -51,25 +74,25 @@ Các cơ chế tối ưu khác:
 ## 5. Cách chạy bằng Android Studio
 
 1. Mở Android Studio.
-2. Chọn **Open** và mở thư mục `F:\TUPMDD`.
-3. Trong **Settings > Build, Execution, Deployment > Build Tools > Gradle**, chọn JDK 27 làm **Gradle JDK**. Đợi Gradle đồng bộ; Android Studio có thể yêu cầu tải SDK API 35.
+2. Chọn **Open** và mở thư mục dự án (thư mục chứa `settings.gradle.kts`).
+3. Đợi Gradle đồng bộ; Android Studio có thể yêu cầu tải SDK API 35.
 4. Chọn thiết bị hoặc máy ảo.
 5. Nhấn **Run**.
 6. Cấp quyền vị trí và thông báo khi app yêu cầu.
 7. Chọn chế độ tối ưu, nhập URL máy chủ rồi nhấn **Bắt đầu theo dõi**.
 
-Lưu ý: Máy ảo Android không có GPS thật. Có thể đặt vị trí bằng **Extended Controls > Location** trước khi chạy.
+Lưu ý: Máy ảo Android không có GPS thật. Có thể đặt vị trí bằng **Extended Controls > Location** hoặc lệnh `adb emu geo fix <kinh độ> <vĩ độ>`. Máy ảo chỉ giả lập GPS, nên ở chế độ Tiết kiệm app sẽ chờ khoảng 60 giây rồi tự chuyển sang GPS.
 
 ## 6. Chạy bằng terminal
 
 Windows PowerShell:
 
 ```powershell
-cd F:\TUPMDD
+cd <thư mục dự án>
 .\gradlew.bat assembleDebug
 ```
 
-Lệnh trên dùng Gradle 9.9.2 qua wrapper, phiên bản hỗ trợ chạy trên JDK 27. Đảm bảo `JAVA_HOME` hoặc Gradle JDK trong Android Studio trỏ đến JDK 27.
+Lệnh trên dùng Gradle 9.9.2 qua wrapper. Lần chạy đầu Gradle sẽ tự tải JDK 25 cho daemon.
 
 Cài file APK:
 

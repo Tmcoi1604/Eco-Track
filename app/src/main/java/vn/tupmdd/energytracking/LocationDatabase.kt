@@ -7,8 +7,19 @@ import android.database.sqlite.SQLiteOpenHelper
 import org.json.JSONArray
 import org.json.JSONObject
 
-class LocationDatabase(context: Context) :
+class LocationDatabase private constructor(context: Context) :
     SQLiteOpenHelper(context, "eco_track.db", null, 1) {
+
+    companion object {
+        @Volatile
+        private var instance: LocationDatabase? = null
+
+        /** Dùng chung một kết nối cho service và WorkManager để tránh khoá SQLite. */
+        fun getInstance(context: Context): LocationDatabase =
+            instance ?: synchronized(this) {
+                instance ?: LocationDatabase(context.applicationContext).also { instance = it }
+            }
+    }
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -48,6 +59,14 @@ class LocationDatabase(context: Context) :
         readableDatabase.rawQuery("SELECT COUNT(*) FROM locations", null).use { cursor ->
             cursor.moveToFirst()
             return cursor.getInt(0)
+        }
+    }
+
+    /** Thời điểm ghi nhận của mẫu cũ nhất đang chờ gửi, hoặc null nếu hàng đợi rỗng. */
+    fun oldestCapturedAt(): Long? {
+        readableDatabase.rawQuery("SELECT MIN(captured_at) FROM locations", null).use { cursor ->
+            if (!cursor.moveToFirst() || cursor.isNull(0)) return null
+            return cursor.getLong(0)
         }
     }
 

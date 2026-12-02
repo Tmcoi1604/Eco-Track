@@ -10,6 +10,7 @@ import android.content.pm.PackageManager
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
+import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
@@ -21,13 +22,19 @@ import com.google.android.material.textfield.TextInputEditText
 class MainActivity : AppCompatActivity() {
     private var isTracking = false
 
+    private val prefs: SharedPreferences
+        get() = getSharedPreferences(LocationUploader.PREFS, MODE_PRIVATE)
+
     private val statsPreferenceListener =
         SharedPreferences.OnSharedPreferenceChangeListener { prefs, key ->
-            if (key == TrackingService.PREF_INTERVAL ||
-                key == TrackingService.PREF_BATCHES ||
-                key == TrackingService.PREF_QUEUE
-            ) {
-                renderStats(prefs)
+            when (key) {
+                TrackingService.PREF_INTERVAL,
+                TrackingService.PREF_PROVIDER,
+                TrackingService.PREF_BATCH_SIZE,
+                TrackingService.PREF_BATCHES,
+                TrackingService.PREF_QUEUE -> renderStats(prefs)
+                TrackingService.PREF_SERVER_STATUS -> renderServerStatus(prefs)
+                TrackingService.PREF_IS_TRACKING -> renderTrackingState(prefs)
             }
         }
 
@@ -51,79 +58,85 @@ class MainActivity : AppCompatActivity() {
             intent.getStringExtra(TrackingService.EXTRA_LOCATION)?.let {
                 findViewById<TextView>(R.id.locationText).text = it
             }
-            intent.getStringExtra(TrackingService.EXTRA_SERVER_STATUS)?.let {
-                findViewById<TextView>(R.id.serverStatusText).text = it
-            }
-            val batches = intent.getIntExtra(TrackingService.EXTRA_BATCHES, -1)
-            val queue = intent.getIntExtra(TrackingService.EXTRA_QUEUE, -1)
-            val interval = intent.getIntExtra(TrackingService.EXTRA_INTERVAL, -1)
-            if (batches >= 0 && queue >= 0 && interval >= 0) {
-                showStats(interval.toLong(), batches, queue)
+            intent.getStringExtra(TrackingService.EXTRA_BATTERY)?.let {
+                findViewById<TextView>(R.id.batteryText).text = it
             }
         }
+    }
+
+    private val batteryReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) = renderBattery(intent)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
-        val prefs = getSharedPreferences("eco_track", MODE_PRIVATE)
         val serverInput = findViewById<TextInputEditText>(R.id.serverUrl)
         serverInput.setText(
-            prefs.getString("server_url", "http://10.0.2.2:8080/api/locations")
+            prefs.getString(LocationUploader.PREF_SERVER_URL, "http://10.0.2.2:8080/api/locations")
         )
 
-        val modeGroup = findViewById<RadioGroup>(R.id.modeGroup)
-        when (prefs.getString("mode", "eco")) {
-            "balanced" -> findViewById<android.widget.RadioButton>(R.id.balancedMode).isChecked = true
-            "precision" -> findViewById<android.widget.RadioButton>(R.id.precisionMode).isChecked = true
-            else -> findViewById<android.widget.RadioButton>(R.id.ecoMode).isChecked = true
+        when (prefs.getString(TrackingService.PREF_MODE, TrackingPolicy.MODE_ECO)) {
+            TrackingPolicy.MODE_BALANCED -> findViewById<RadioButton>(R.id.balancedMode).isChecked = true
+            TrackingPolicy.MODE_PRECISION -> findViewById<RadioButton>(R.id.precisionMode).isChecked = true
+            else -> findViewById<RadioButton>(R.id.ecoMode).isChecked = true
         }
 
-        modeGroup.setOnCheckedChangeListener { _, checkedId ->
+        // Đổi chế độ khi đang theo dõi: service tự áp dụng policy mới qua SharedPreferences.
+        findViewById<RadioGroup>(R.id.modeGroup).setOnCheckedChangeListener { _, checkedId ->
             val mode = when (checkedId) {
-                R.id.balancedMode -> "balanced"
-                R.id.precisionMode -> "precision"
-                else -> "eco"
+                R.id.balancedMode -> TrackingPolicy.MODE_BALANCED
+                R.id.precisionMode -> TrackingPolicy.MODE_PRECISION
+                else -> TrackingPolicy.MODE_ECO
             }
-            prefs.edit().putString("mode", mode).apply()
+            prefs.edit().putString(TrackingService.PREF_MODE, mode).apply()
         }
 
         findViewById<MaterialButton>(R.id.startStopButton).setOnClickListener {
             if (isTracking) stopTracking() else requestPermissionsAndStart()
         }
-
-        updateBatteryInfo()
     }
 
     override fun onStart() {
         super.onStart()
-        val filter = IntentFilter(TrackingService.ACTION_UPDATE)
+        val updateFilter = IntentFilter(TrackingService.ACTION_UPDATE)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            registerReceiver(updateReceiver, filter, RECEIVER_NOT_EXPORTED)
+            registerReceiver(updateReceiver, updateFilter, RECEIVER_NOT_EXPORTED)
         } else {
-            registerReceiver(updateReceiver, filter)
+            registerReceiver(updateReceiver, updateFilter)
         }
-        val prefs = getSharedPreferences("eco_track", MODE_PRIVATE)
+        // Receiver sticky: nhận ngay trạng thái pin hiện tại và cập nhật khi pin đổi.
+        val batteryFilter = IntentFilter(Intent.ACTION_BATTERY_CHANGED)
+        val sticky = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(batteryReceiver, batteryFilter, RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(batteryReceiver, batteryFilter)
+        }
+        sticky?.let { renderBattery(it) }
+
+        val prefs = prefs
         prefs.registerOnSharedPreferenceChangeListener(statsPreferenceListener)
+        renderTrackingState(prefs)
         renderStats(prefs)
+        renderServerStatus(prefs)
     }
 
     override fun onStop() {
         super.onStop()
-        getSharedPreferences("eco_track", MODE_PRIVATE)
-            .unregisterOnSharedPreferenceChangeListener(statsPreferenceListener)
-        try {
-            unregisterReceiver(updateReceiver)
-        } catch (_: IllegalArgumentException) {
+        prefs.unregisterOnSharedPreferenceChangeListener(statsPreferenceListener)
+        for (receiver in listOf(updateReceiver, batteryReceiver)) {
+            try {
+                unregisterReceiver(receiver)
+            } catch (_: IllegalArgumentException) {
+            }
         }
     }
 
     private fun requestPermissionsAndStart() {
         val serverInput = findViewById<TextInputEditText>(R.id.serverUrl)
-        getSharedPreferences("eco_track", MODE_PRIVATE)
-            .edit()
-            .putString("server_url", serverInput.text?.toString()?.trim().orEmpty())
+        prefs.edit()
+            .putString(LocationUploader.PREF_SERVER_URL, serverInput.text?.toString()?.trim().orEmpty())
             .apply()
 
         val needed = mutableListOf<String>()
@@ -148,57 +161,79 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startTracking() {
-        isTracking = true
+        setTrackingUi(true)
         findViewById<TextView>(R.id.statusText).text = "Đang khởi động dịch vụ..."
-        findViewById<TextView>(R.id.locationText).text = "Đang chờ tín hiệu GPS/mạng..."
+        findViewById<TextView>(R.id.locationText).text = "Đang chờ tín hiệu vị trí..."
         val serverUrl = findViewById<TextInputEditText>(R.id.serverUrl).text?.toString().orEmpty()
-        findViewById<TextView>(R.id.serverStatusText).text =
-            if (serverUrl.contains("10.0.2.2")) {
-                "10.0.2.2 chỉ dùng trên Emulator; điện thoại thật cần IP máy tính"
-            } else {
-                "Chờ vị trí đầu tiên để gửi dữ liệu"
-            }
-        findViewById<TextView>(R.id.statsText).text =
-            "Chu kỳ: đang cập nhật\nĐã gửi: 0 batch\nHàng đợi: đang cập nhật"
-        findViewById<MaterialButton>(R.id.startStopButton).text = "Dừng theo dõi"
-        val intent = Intent(this, TrackingService::class.java)
-        ContextCompat.startForegroundService(this, intent)
+        prefs.edit()
+            .putString(
+                TrackingService.PREF_SERVER_STATUS,
+                if (serverUrl.contains("10.0.2.2")) {
+                    "10.0.2.2 chỉ dùng trên Emulator; điện thoại thật cần IP máy tính"
+                } else {
+                    "Chờ vị trí đầu tiên để gửi dữ liệu"
+                }
+            )
+            .apply()
+        ContextCompat.startForegroundService(this, Intent(this, TrackingService::class.java))
     }
 
     private fun stopTracking() {
-        isTracking = false
+        setTrackingUi(false)
         findViewById<TextView>(R.id.statusText).text = "Đang dừng"
-        findViewById<TextView>(R.id.serverStatusText).text = "Đã dừng gửi dữ liệu"
-        findViewById<MaterialButton>(R.id.startStopButton).text = "Bắt đầu theo dõi"
         val intent = Intent(this, TrackingService::class.java).apply {
             action = TrackingService.ACTION_STOP
         }
         startService(intent)
     }
 
-    private fun updateBatteryInfo() {
-        val battery = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-        val level = battery?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
-        val scale = battery?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
-        val percent = if (level >= 0) level * 100 / scale else null
-        val status = battery?.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+    private fun setTrackingUi(tracking: Boolean) {
+        isTracking = tracking
+        findViewById<MaterialButton>(R.id.startStopButton).text =
+            getString(if (tracking) R.string.stop_tracking else R.string.start_tracking)
+    }
+
+    private fun renderTrackingState(prefs: SharedPreferences) {
+        val tracking = prefs.getBoolean(TrackingService.PREF_IS_TRACKING, false)
+        setTrackingUi(tracking)
+        // Mở lại app khi service đang chạy: hiện trạng thái và vị trí cuối cùng.
+        if (tracking) {
+            prefs.getString(TrackingService.PREF_STATUS, null)?.let {
+                findViewById<TextView>(R.id.statusText).text = it
+            }
+            prefs.getString(TrackingService.PREF_LOCATION_TEXT, null)?.let {
+                findViewById<TextView>(R.id.locationText).text = it
+            }
+        }
+    }
+
+    private fun renderBattery(intent: Intent) {
+        val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+        val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
+        val percent = if (level >= 0 && scale > 0) level * 100 / scale else null
+        val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
         val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
             status == BatteryManager.BATTERY_STATUS_FULL
         findViewById<TextView>(R.id.batteryText).text =
             if (percent != null) "Pin: $percent%${if (charging) " · Đang sạc" else ""}" else "Pin: --"
     }
 
-    private fun renderStats(prefs: SharedPreferences) {
-        val interval = prefs.getInt(TrackingService.PREF_INTERVAL, -1)
-        val batches = prefs.getInt(TrackingService.PREF_BATCHES, -1)
-        val queue = prefs.getInt(TrackingService.PREF_QUEUE, -1)
-        if (interval >= 0 && batches >= 0 && queue >= 0) {
-            showStats(interval.toLong(), batches, queue)
+    private fun renderServerStatus(prefs: SharedPreferences) {
+        prefs.getString(TrackingService.PREF_SERVER_STATUS, null)?.let {
+            findViewById<TextView>(R.id.serverStatusText).text = it
         }
     }
 
-    private fun showStats(interval: Long, batches: Int, queue: Int) {
+    private fun renderStats(prefs: SharedPreferences) {
+        val interval = prefs.getInt(TrackingService.PREF_INTERVAL, -1)
+        if (interval < 0) return
+        val provider = prefs.getString(TrackingService.PREF_PROVIDER, "--")
+        val batchSize = prefs.getInt(TrackingService.PREF_BATCH_SIZE, 0)
+        val batches = prefs.getInt(TrackingService.PREF_BATCHES, 0)
+        val queue = prefs.getInt(TrackingService.PREF_QUEUE, 0)
         findViewById<TextView>(R.id.statsText).text =
-            "Chu kỳ: $interval giây\nĐã gửi: $batches batch\nHàng đợi: $queue mẫu"
+            "Nguồn: $provider · Chu kỳ: $interval giây\n" +
+                "Batch: $batchSize mẫu · Đã gửi: $batches batch\n" +
+                "Hàng đợi: $queue mẫu"
     }
 }
