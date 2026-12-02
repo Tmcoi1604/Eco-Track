@@ -38,6 +38,12 @@ Các lỗi phát hiện và sửa trong quá trình làm:
 - Fused Location giao vị trí trễ (do gom ở phần cứng), nên `captured_at` nếu lấy theo lúc nhận
   callback sẽ sai. Đã chuyển sang dùng `location.time`, tức lúc đo thật.
 - Phiên ghi trước khi có gzip hiện "nén 0.0×"; giờ hiện "--".
+- Fused Location ở mức Cân bằng/Tiết kiệm không giao vị trí: Google Play Services nhận vị trí nhưng giữ
+  mãi trong bộ gom (`setMaxUpdateDelayMillis`). Đã xác nhận bằng thí nghiệm trên emulator (gom: hơn 2
+  phút không có callback; không gom: callback sau 0,3 giây; gọi `flushLocations()`: 5 vị trí bị giữ được
+  giao ngay). Sửa bằng bộ canh ép giao khi quá hạn gom, tự tắt gom nếu vẫn kẹt, tắt
+  `waitForAccurateLocation`, và cộng thời gian gom vào hạn chờ trước khi nâng mức chính xác. Sau khi sửa,
+  mẫu Fused · Cân bằng đến máy chủ trong vòng 2 phút.
 
 ---
 

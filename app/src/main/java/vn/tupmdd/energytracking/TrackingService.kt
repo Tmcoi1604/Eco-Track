@@ -334,7 +334,9 @@ class TrackingService : Service() {
             policy.provider != LocationManager.GPS_PROVIDER
         }
         if (cheapSource && !boostSource) {
-            val timeout = maxOf(MIN_NO_FIX_TIMEOUT_MS, policy.intervalSeconds * 2_000)
+            // Fused có thể gom vị trí tới maxUpdateDelay rồi mới giao: chờ thêm khoảng đó.
+            val batchWait = if (currentEngine.id == LocationEngine.FUSED) policy.maxUpdateDelayMs + 15_000 else 0L
+            val timeout = maxOf(MIN_NO_FIX_TIMEOUT_MS, policy.intervalSeconds * 2_000, batchWait)
             mainHandler.postDelayed(noFixFallback, timeout)
         }
 

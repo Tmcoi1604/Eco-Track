@@ -5,7 +5,9 @@ import android.content.Context
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
+import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import com.google.android.gms.common.ConnectionResult
 import com.google.android.gms.common.GoogleApiAvailability
 import com.google.android.gms.location.LocationCallback
@@ -95,8 +97,22 @@ class PlatformEngine(context: Context) : LocationEngine, LocationListener {
 class FusedEngine(context: Context) : LocationEngine {
     override val id = LocationEngine.FUSED
     private val client = LocationServices.getFusedLocationProviderClient(context)
+    private val handler = Handler(Looper.getMainLooper())
     private var callback: LocationCallback? = null
     private var cachedLast: Location? = null
+
+    /**
+     * Gom vị trí (setMaxUpdateDelayMillis) không chạy được trên mọi máy: có bản Google Play
+     * Services nhận vị trí nhưng giữ mãi trong bộ gom, không giao cho app. Khi phát hiện
+     * điều đó, engine tắt gom cho tới hết vòng đời (một phiên theo dõi).
+     */
+    private var batchingBroken = false
+    private var lastDelivered: Location? = null
+    private var lastDeliveryAt = 0L
+    /** Mốc bắt đầu cửa sổ chờ hiện tại của watchdog (lần giao gần nhất hoặc lần mở lại). */
+    private var windowStart = 0L
+    private var flushTried = false
+    private var watchdog: Runnable? = null
 
     override fun start(policy: TrackingPolicy, onLocation: (Location) -> Unit): String? {
         stop()
@@ -106,27 +122,96 @@ class FusedEngine(context: Context) : LocationEngine {
             TrackingPolicy.Priority.LOW_POWER -> Priority.PRIORITY_LOW_POWER
         }
         val intervalMs = policy.intervalSeconds * 1000
+        val batchDelayMs = policy.maxUpdateDelayMs
+        // Hệ thống chỉ gom khi độ trễ tối đa ít nhất gấp đôi chu kỳ.
+        val batching = !batchingBroken && batchDelayMs >= intervalMs * 2
         val request = LocationRequest.Builder(priority, intervalMs)
             .setMinUpdateIntervalMillis(intervalMs)
             .setMinUpdateDistanceMeters(policy.minDistanceMeters)
             // Cho phép hệ thống gom nhiều vị trí rồi giao một lần: CPU và app thức ít lần hơn.
-            .setMaxUpdateDelayMillis(maxOf(policy.maxUpdateDelayMs, intervalMs))
+            .setMaxUpdateDelayMillis(if (batching) batchDelayMs else 0L)
+            // Không chờ vị trí "đủ chính xác" mới giao lần đầu: tránh trễ vô ích ở mức tiết kiệm.
+            .setWaitForAccurateLocation(false)
             .build()
         val next = object : LocationCallback() {
             override fun onLocationResult(result: LocationResult) {
+                if (result.locations.isEmpty()) return
+                lastDelivered = result.lastLocation
+                lastDeliveryAt = System.currentTimeMillis()
+                windowStart = lastDeliveryAt
+                flushTried = false
                 result.locations.forEach(onLocation)
             }
         }
         callback = next
+        lastDeliveryAt = System.currentTimeMillis()
+        windowStart = lastDeliveryAt
+        flushTried = false
         client.requestLocationUpdates(request, next, Looper.getMainLooper())
         client.lastLocation.addOnSuccessListener { cachedLast = it }
+        if (batching) scheduleWatchdog(policy, onLocation, batchDelayMs + WATCHDOG_SLACK_MS)
         return "fused"
     }
 
+    /**
+     * Đến hạn gom (độ trễ tối đa + 15 giây) mà chưa có vị trí nào được giao: gọi
+     * flushLocations() để ép Play Services giao những vị trí đang giữ. Máy gom đúng sẽ tự giao
+     * trước hạn nên không bị ảnh hưởng. Đã ép mà vẫn không có gì, trong khi Fused thực sự có
+     * vị trí mới hơn và đã di chuyển đủ xa, thì tắt gom cho tới hết phiên.
+     */
+    private fun scheduleWatchdog(
+        policy: TrackingPolicy,
+        onLocation: (Location) -> Unit,
+        deadlineMs: Long,
+        delayMs: Long = deadlineMs
+    ) {
+        watchdog?.let { handler.removeCallbacks(it) }
+        val check = Runnable {
+            if (callback == null) return@Runnable
+            val silentFor = System.currentTimeMillis() - windowStart
+            when {
+                silentFor < deadlineMs ->
+                    scheduleWatchdog(policy, onLocation, deadlineMs, deadlineMs - silentFor)
+                !flushTried -> {
+                    flushTried = true
+                    Log.w(TAG, "Quá hạn gom mà chưa nhận vị trí, ép giao bằng flushLocations()")
+                    client.flushLocations()
+                    scheduleWatchdog(policy, onLocation, deadlineMs, FLUSH_WAIT_MS)
+                }
+                else -> client.lastLocation.addOnSuccessListener { latest ->
+                    if (callback == null) return@addOnSuccessListener
+                    val previous = lastDelivered
+                    val hasUndelivered = latest != null && latest.time > lastDeliveryAt &&
+                        (previous == null || previous.distanceTo(latest) >= policy.minDistanceMeters)
+                    if (hasUndelivered) {
+                        Log.w(TAG, "Gom vị trí bị kẹt trên máy này, chuyển sang giao từng vị trí")
+                        batchingBroken = true
+                        start(policy, onLocation)
+                    } else {
+                        // Không có vị trí mới (ví dụ đứng yên): mở cửa sổ chờ mới.
+                        flushTried = false
+                        windowStart = System.currentTimeMillis()
+                        scheduleWatchdog(policy, onLocation, deadlineMs)
+                    }
+                }
+            }
+        }
+        watchdog = check
+        handler.postDelayed(check, delayMs)
+    }
+
     override fun stop() {
+        watchdog?.let { handler.removeCallbacks(it) }
+        watchdog = null
         callback?.let { client.removeLocationUpdates(it) }
         callback = null
     }
 
     override fun lastKnown(policy: TrackingPolicy): Location? = cachedLast
+
+    private companion object {
+        const val TAG = "EcoTrackFused"
+        const val WATCHDOG_SLACK_MS = 15_000L
+        const val FLUSH_WAIT_MS = 15_000L
+    }
 }

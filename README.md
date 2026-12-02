@@ -53,7 +53,12 @@ một phiên đo; đổi bất kỳ mục nào khi đang theo dõi sẽ mở phi
 | Chi tiết | GPS | `PRIORITY_HIGH_ACCURACY` |
 | Gom vị trí | Không | `setMaxUpdateDelayMillis` = ½ độ trễ gửi tối đa: hệ thống gom vị trí ở phần cứng rồi giao một lần, CPU thức ít lần hơn |
 
-Nếu nguồn rẻ không trả vị trí trong `max(60 giây, 2 × chu kỳ)`, app nâng lên nguồn chính xác hơn
+Một số bản Google Play Services nhận vị trí nhưng giữ mãi trong bộ gom, không giao cho app. App có bộ
+canh: đến hạn gom (độ trễ tối đa + 15 giây) mà chưa nhận vị trí nào thì gọi `flushLocations()` để ép
+giao; nếu ép rồi mà vẫn kẹt trong khi Fused đã có vị trí mới thì tắt gom cho tới hết phiên. Máy gom
+đúng sẽ tự giao trước hạn nên không bị ảnh hưởng.
+
+Nếu nguồn rẻ không trả vị trí trong `max(60 giây, 2 × chu kỳ)` (với Fused cộng thêm thời gian gom), app nâng lên nguồn chính xác hơn
 (Platform: GPS, Fused: `HIGH_ACCURACY`) cho tới hết phiên. Máy không có Google Play Services thì
 công tắc Fused bị khoá và app dùng Platform.
 
