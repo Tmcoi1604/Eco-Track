@@ -264,7 +264,7 @@ class LiquidBottomBar @JvmOverloads constructor(
         const val DEPTH = 34f
         const val RADIUS = 27f
         const val ARC = 52f
-        const val DURATION_MS = 800L
+        const val DURATION_MS = 450L
 
         private fun clamp01(v: Float) = v.coerceIn(0f, 1f)
 

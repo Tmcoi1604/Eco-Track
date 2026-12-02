@@ -103,7 +103,7 @@ nền sáng trung tính, thẻ trắng bo góc 20–24dp, một màu nhấn xanh
 
 - **Một activity, 3 tab**: Theo dõi / Kết quả / Cài đặt (bỏ `ResultsActivity` riêng).
 - **Thanh điều hướng giọt nước** (`LiquidBottomBar`, custom view): chỗ lõm dưới tab đang chọn, giọt
-  nước màu nhấn nằm trong chỗ lõm; khi chuyển tab, giọt nước bay theo vòng cung (0,8 giây, đường cong
+  nước màu nhấn nằm trong chỗ lõm; khi chuyển tab, giọt nước bay theo vòng cung (0,45 giây, đường cong
   sine), chỗ lõm cũ thu lên và chỗ lõm mới trũng xuống có nảy nhẹ. Tôn trọng tỉ lệ hoạt ảnh của hệ thống.
 - **Tab Theo dõi**: chip trạng thái (đang theo dõi / đang chờ tín hiệu / đứng yên / đã dừng), toạ độ lớn
   kèm sai số và "N giây trước", thanh tiến độ gom batch, 3 ô số liệu, nút gạt chọn chế độ, nút
