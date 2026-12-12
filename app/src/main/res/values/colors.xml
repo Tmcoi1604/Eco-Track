@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Bảng màu "calm utility" theo thiết kế trên Claude Design -->
+    <color name="eco_bg">#F4F6F5</color>
+    <color name="eco_surface">#FFFFFF</color>
+    <color name="eco_text">#0E1A16</color>
+    <color name="eco_text_secondary">#3F4D48</color>
+    <color name="eco_muted">#5B6B65</color>
+    <color name="eco_line">#E3E8E6</color>
+    <color name="eco_divider">#EEF1F0</color>
+    <color name="eco_input_stroke">#D5DCD9</color>
+    <color name="eco_input_bg">#F9FAFA</color>
+    <color name="eco_segment_bg">#E8ECEA</color>
+    <color name="eco_neutral_bar">#9AA8A3</color>
+    <color name="eco_accent">#0E7C5A</color>
+    <color name="eco_accent_dark">#0A5E44</color>
+    <color name="eco_accent_soft">#E3F3EC</color>
+    <color name="eco_blue">#1D4ED8</color>
+    <color name="eco_blue_soft">#E8EEFC</color>
+    <color name="eco_amber">#92400E</color>
+    <color name="eco_amber_soft">#FDF1E1</color>
+    <color name="eco_danger">#B42318</color>
+    <color name="eco_danger_soft">#FDECEA</color>
+</resources>
