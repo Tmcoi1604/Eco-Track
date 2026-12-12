@@ -88,15 +88,18 @@ khoảng 3,8×, còn batch 1 mẫu chỉ khoảng 1,1×.
 - Hiển thị nguồn vị trí, chu kỳ, kích thước batch, số batch đã gửi trong phiên và số mẫu đang chờ.
 - Hiển thị tiến độ gom batch, ví dụ "Đang gom batch: 6/10 mẫu".
 - Lưu trữ hàng đợi bằng SQLite và tự gửi lại khi có mạng.
-- Đo năng lượng theo từng phiên, so sánh giữa các cấu hình, xuất CSV (tab **Kết quả**).
-- Giao diện 3 tab (Theo dõi / Kết quả / Cài đặt) với thanh điều hướng "giọt nước" có hoạt ảnh.
+- SQLite giữ lại mẫu chưa gửi qua các lần nâng cấp ứng dụng.
+- Đo năng lượng theo từng phiên; so sánh cấu hình, xem chi tiết phiên và chia sẻ CSV từ tab **Kết quả**
+  hoặc **Cài đặt**. Có thể xoá các phiên đã kết thúc mà không ảnh hưởng phiên đang chạy.
+- Giao diện một activity với 3 tab (Theo dõi / Kết quả / Cài đặt); thanh điều hướng "giọt nước"
+  có hoạt ảnh chuyển tab 450 ms và tôn trọng cài đặt hoạt ảnh của hệ thống.
 
 ## 3.1. Cấu trúc mã nguồn
 
 | File | Vai trò |
 |---|---|
 | `MainActivity.kt` | Một activity, 3 tab: Theo dõi (trạng thái, chế độ, Bắt đầu/Dừng), Cài đặt (máy chủ, công tắc thí nghiệm); xin quyền |
-| `LiquidBottomBar.kt` | Thanh điều hướng giọt nước: chỗ lõm và giọt nước có hoạt ảnh khi chuyển tab |
+| `LiquidBottomBar.kt` | Thanh điều hướng giọt nước: chỗ lõm và giọt nước có hoạt ảnh 450 ms khi chuyển tab |
 | `TrackingService.kt` | Foreground service: đăng ký vị trí, ghi hàng đợi, quyết định khi nào gửi |
 | `TrackingPolicy.kt` | Tính tham số (nguồn, chu kỳ, batch, độ trễ) từ chế độ và mức pin |
 | `LocationUploader.kt` | Gửi hàng đợi lên máy chủ theo batch (dùng chung cho service và worker) |
@@ -104,13 +107,15 @@ khoảng 3,8×, còn batch 1 mẫu chỉ khoảng 1,1×.
 | `LocationEngine.kt` | Hai cách lấy vị trí: `PlatformEngine` (LocationManager) và `FusedEngine` (Google Play Services) |
 | `LocationDatabase.kt` | SQLite: hàng đợi vị trí và bảng phiên đo |
 | `SessionRecorder.kt` | Ghi số liệu đo của từng phiên, tính chỉ số, tạo CSV |
-| `ResultsScreen.kt` | Tab Kết quả: biểu đồ số lần gửi theo cấu hình, cấu hình gửi ít nhất, phiên gần đây, xuất CSV |
+| `ResultsScreen.kt` | Tab Kết quả: biểu đồ request/giờ theo cấu hình, cấu hình gửi ít nhất, chi tiết phiên, xuất CSV |
 | `server.py` | Máy chủ Flask: nhận batch, lưu SQLite, dashboard, xuất CSV |
 
 ## 3.2. Đo lường năng lượng
 
-Mỗi lần bấm **Bắt đầu theo dõi** app mở một **phiên đo**. Mỗi phiên chỉ có một chế độ: nếu đổi chế
-độ khi đang theo dõi, app kết thúc phiên cũ và mở phiên mới. Các chỉ số được ghi:
+Mỗi lần bấm **Bắt đầu theo dõi** app mở một **phiên đo**. Một phiên gắn với một cấu hình gồm chế độ,
+nguồn vị trí (Platform/Fused) và thích ứng chuyển động. Đổi bất kỳ mục nào khi đang theo dõi sẽ kết
+thúc phiên cũ và mở phiên mới; chế độ **Chi tiết** luôn tắt thích ứng để làm mốc so sánh. Các chỉ số
+được ghi:
 
 | Nhóm | Chỉ số | Nguồn dữ liệu |
 |---|---|---|
@@ -122,9 +127,12 @@ Mỗi lần bấm **Bắt đầu theo dõi** app mở một **phiên đo**. Mỗ
 | Truyền dữ liệu | Số request thành công/lỗi, request/giờ, byte trước/sau nén gzip | `LocationUploader` |
 | Truyền dữ liệu | Số mẫu/request, độ trễ trung bình (ghi nhận → gửi thành công) | `LocationUploader` |
 
-Tab **Kết quả** hiện biểu đồ số lần gửi mỗi giờ, bảng so sánh theo cấu hình (gộp các phiên cùng chế độ, nguồn
-vị trí và thích ứng, chuẩn hoá theo giờ) và chi tiết từng phiên. Nút **Xuất CSV** chia sẻ file
-`eco_track_sessions_<thời gian>.csv` để phân tích bằng Excel/Python.
+Tab **Kết quả** hiện biểu đồ số request mỗi giờ và cấu hình có số request/giờ thấp nhất; số liệu so sánh
+được gộp theo cấu hình (cùng chế độ, nguồn vị trí và thích ứng) rồi chuẩn hoá theo thời gian đo. Danh
+sách hiển thị 5 phiên gần đây, có thể mở rộng để xem tất cả; chạm một phiên để xem chi tiết. Nút
+**Xuất CSV** trong tab **Kết quả** hoặc **Cài đặt** chia sẻ file
+`eco_track_sessions_<thời gian>.csv` để phân tích bằng Excel/Python. **Xoá kết quả đo** chỉ xoá phiên
+đã kết thúc, giữ nguyên phiên đang chạy.
 
 Lưu ý:
 
@@ -224,11 +232,16 @@ python server.py
 ```
 
 Máy chủ lưu dữ liệu vào file SQLite `eco_track_server.db` cạnh `server.py` (không đưa lên git), nên
-tắt máy chủ không mất dữ liệu. Chạy `python server.py --reset` để xoá dữ liệu cũ trước một đợt thí
-nghiệm mới. Dashboard hiện thống kê theo từng phiên (số mẫu, batch, byte, sai số, độ trễ). Xuất dữ liệu:
+tắt máy chủ không mất dữ liệu. Có thể đặt đường dẫn file DB khác qua biến môi trường `ECO_TRACK_DB`.
+Chạy `python server.py --reset` để xoá dữ liệu cũ trước một đợt thí nghiệm mới. Dashboard tại `/`
+tự cập nhật mỗi 2 giây, hiển thị tổng batch/mẫu/byte, mẫu trung bình mỗi batch, thống kê từng phiên
+(thiết bị, phiên/chế độ, số mẫu/batch, byte, sai số và độ trễ) cùng 20 vị trí mới nhất. Các endpoint:
 
+- `GET /health`: kiểm tra máy chủ (`{"status":"ok"}`).
+- `GET /api/dashboard`: dữ liệu JSON cho dashboard, gồm tổng quan, phiên và vị trí gần đây.
 - `GET /api/export/sessions.csv`: tổng hợp theo phiên.
 - `GET /api/export/samples.csv`: toàn bộ mẫu vị trí.
+- `POST /api/locations`: nhận batch JSON; chấp nhận gzip và lưu batch/mẫu vào SQLite.
 
 Định dạng payload JSON:
 
