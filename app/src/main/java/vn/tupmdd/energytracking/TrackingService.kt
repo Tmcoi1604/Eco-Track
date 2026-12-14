@@ -1,5 +1,6 @@
 package vn.tupmdd.energytracking
 
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -16,6 +17,9 @@ import android.hardware.TriggerEvent
 import android.hardware.TriggerEventListener
 import android.location.Location
 import android.location.LocationManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.os.PowerManager
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Handler
@@ -37,6 +41,8 @@ class TrackingService : Service() {
         const val PREF_MODE = "mode"
         const val PREF_ENGINE = "engine"
         const val PREF_ADAPTIVE = "adaptive_motion"
+        const val PREF_DEMO = "demo_mode"
+        const val PREF_DEMO_REPLAY = "demo_replay"
         const val PREF_IS_TRACKING = "is_tracking"
         const val PREF_STATUS = "last_status"
         const val PREF_LOCATION_TEXT = "last_location_text"
@@ -55,12 +61,21 @@ class TrackingService : Service() {
         const val PREF_SERVER_STATUS = LocationUploader.PREF_SERVER_STATUS
         const val CHANNEL_ID = "eco_track_channel"
         const val NOTIFICATION_ID = 1001
-        private const val UPLOAD_FAILURE_BACKOFF_MS = 60_000L
-        private const val MIN_NO_FIX_TIMEOUT_MS = 60_000L
+        /** Gửi lỗi: chờ 1, 2, 4, 8 lần mốc ban đầu (Timings.minRetryBackoffMs), tối đa 15 phút. */
+        /** Lỗi cấu hình (URL trống/sai): không tự thử lại, chờ người dùng sửa URL. */
+        private const val WAIT_FOR_CONFIG = Long.MAX_VALUE
+        /** Sau khi người dùng gõ URL, chờ một chút rồi mới thử gửi (không gửi theo từng phím). */
+        private const val URL_EDIT_DEBOUNCE_MS = 3_000L
+        /** Hẹn giờ dài hơn mức này thì đặt thêm alarm, để vẫn gửi đúng hạn khi máy vào Doze. */
+        private const val ALARM_MIN_DELAY_MS = 15_000L
+        /** Giữ CPU thức tối đa chừng này cho một lần gửi (gồm cả timeout HTTP). */
+        private const val UPLOAD_WAKELOCK_MS = 30_000L
 
-        /** Không ra khỏi bán kính này trong [STATIONARY_AFTER_MS] thì coi là đứng yên. */
+        /** Ghi mốc "còn hoạt động" của phiên tối đa mỗi phút một lần. */
+        private const val CHECKPOINT_INTERVAL_MS = 60_000L
+
+        /** Không ra khỏi bán kính này trong Timings.stationaryAfterMs thì coi là đứng yên. */
         const val STATIONARY_RADIUS_M = 50f
-        const val STATIONARY_AFTER_MS = 3 * 60_000L
     }
 
     private lateinit var locationManager: LocationManager
@@ -85,7 +100,27 @@ class TrackingService : Service() {
     private var sourceSince = 0L
 
     /** Chỉ truy cập trên uploadExecutor. */
-    private var lastUploadFailureAt = 0L
+    private var consecutiveFailures = 0
+    /** Không thử gửi trước thời điểm này; [WAIT_FOR_CONFIG] = chờ người dùng sửa URL. Chỉ trên uploadExecutor. */
+    private var nextRetryAt = 0L
+
+    /** Mốc ghi "phiên còn hoạt động" gần nhất (để đóng đúng phiên bị hệ thống tắt). */
+    private var lastCheckpointAt = 0L
+    /** Đang cắm sạc: năng lượng lấy từ bộ sạc nên gửi ngay, không cần gom batch. */
+    @Volatile private var plugged = false
+    /** Hàng đợi đến hạn gửi nhưng không có mạng: chờ mạng thay vì hẹn giờ thử lại. Chỉ trên uploadExecutor. */
+    private var waitingForNetwork = false
+    private lateinit var connectivity: ConnectivityManager
+    private lateinit var alarmManager: AlarmManager
+    private lateinit var uploadWakeLock: PowerManager.WakeLock
+
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            // Có mạng trở lại: gửi phần đang chờ ngay, không đợi tới lần hẹn giờ kế tiếp.
+            mainHandler.post { if (isRunning) maybeUpload() }
+        }
+    }
+    private var checkpointBattery = -1
 
     /** Bật khi nguồn rẻ không trả vị trí: dùng nguồn chính xác hơn cho tới hết phiên. */
     private var boostSource = false
@@ -126,7 +161,17 @@ class TrackingService : Service() {
         override fun onReceive(context: Context, intent: Intent) {
             val percent = batteryPercentOf(intent) ?: return
             batteryPercent = percent
+            val nowPlugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0
+            if (nowPlugged != plugged) {
+                plugged = nowPlugged
+                if (isRunning && nowPlugged) {
+                    // Cắm sạc giữa phiên: số liệu pin của phiên không còn dùng được để so sánh.
+                    sessionId?.let { SessionRecorder.markCharging(this@TrackingService, it) }
+                    maybeUpload()
+                }
+            }
             sendUpdate { putExtra(EXTRA_BATTERY, batteryText(intent, percent)) }
+            if (isRunning && percent != checkpointBattery) checkpointSession(force = true)
             // ACTION_BATTERY_CHANGED đến rất thường xuyên: chỉ đăng ký lại vị trí
             // khi ngưỡng pin thực sự đổi (key của policy thay đổi).
             if (isRunning) applyPolicy(forceRestart = false)
@@ -140,8 +185,17 @@ class TrackingService : Service() {
     }
 
     private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-        if (isRunning && (key == PREF_MODE || key == PREF_ENGINE || key == PREF_ADAPTIVE)) {
+        if (!isRunning) return@OnSharedPreferenceChangeListener
+        if (key == PREF_MODE || key == PREF_ENGINE || key == PREF_ADAPTIVE || key == PREF_DEMO || key == PREF_DEMO_REPLAY) {
             applyPolicy(forceRestart = false)
+        } else if (key == LocationUploader.PREF_SERVER_URL && !uploadExecutor.isShutdown) {
+            // URL đổi: bỏ trạng thái chờ/backoff, thử gửi lại sau khi người dùng gõ xong.
+            uploadExecutor.execute {
+                consecutiveFailures = 0
+                nextRetryAt = 0L
+            }
+            mainHandler.removeCallbacks(latencyCheck)
+            mainHandler.postDelayed(latencyCheck, URL_EDIT_DEBOUNCE_MS)
         }
     }
 
@@ -155,8 +209,15 @@ class TrackingService : Service() {
         uploadExecutor = Executors.newSingleThreadExecutor { Thread(it, "eco-track-upload") }
         createNotificationChannel()
 
+        connectivity = getSystemService(ConnectivityManager::class.java)
+        alarmManager = getSystemService(AlarmManager::class.java)
+        uploadWakeLock = getSystemService(PowerManager::class.java)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "EcoTrack:upload")
+            .apply { setReferenceCounted(false) }
         val sticky = registerLocalReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         sticky?.let { batteryPercentOf(it) }?.let { batteryPercent = it }
+        plugged = (sticky?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0) != 0
+        connectivity.registerDefaultNetworkCallback(networkCallback)
         registerLocalReceiver(providersReceiver, IntentFilter(LocationManager.PROVIDERS_CHANGED_ACTION))
         prefs.registerOnSharedPreferenceChangeListener(prefsListener)
     }
@@ -193,6 +254,11 @@ class TrackingService : Service() {
         sensorManager.cancelTriggerSensor(motionListener, significantMotion)
         prefs.unregisterOnSharedPreferenceChangeListener(prefsListener)
         prefs.edit().putBoolean(PREF_IS_TRACKING, false).apply()
+        try {
+            connectivity.unregisterNetworkCallback(networkCallback)
+        } catch (_: IllegalArgumentException) {
+        }
+        cancelFlushAlarm()
         for (receiver in listOf(batteryReceiver, providersReceiver)) {
             try {
                 unregisterReceiver(receiver)
@@ -208,7 +274,12 @@ class TrackingService : Service() {
     /** Tính lại cấu hình; chỉ đăng ký lại vị trí khi cấu hình thực sự đổi. */
     private fun applyPolicy(forceRestart: Boolean) {
         val mode = prefs.getString(PREF_MODE, TrackingPolicy.MODE_ECO) ?: TrackingPolicy.MODE_ECO
-        val wantedEngine = prefs.getString(PREF_ENGINE, LocationEngine.PLATFORM) ?: LocationEngine.PLATFORM
+        // Tuyến mô phỏng chỉ có hiệu lực khi đang bật chế độ demo.
+        val wantedEngine = if (demoMode() && prefs.getBoolean(PREF_DEMO_REPLAY, false)) {
+            LocationEngine.REPLAY
+        } else {
+            prefs.getString(PREF_ENGINE, LocationEngine.PLATFORM) ?: LocationEngine.PLATFORM
+        }
         // Chế độ Chi tiết là mốc so sánh (baseline) nên không bao giờ thích ứng.
         val wantAdaptive = prefs.getBoolean(PREF_ADAPTIVE, true) && mode != TrackingPolicy.MODE_PRECISION
 
@@ -230,13 +301,22 @@ class TrackingService : Service() {
             if (adaptive) scheduleStationaryCheck()
         }
 
-        // Đổi cấu hình thí nghiệm giữa chừng: kết thúc phiên đo cũ, mở phiên mới.
-        ensureSession(mode, currentEngine.id, adaptive)
+        // Đổi cấu hình thí nghiệm giữa chừng (kể cả ngưỡng pin): kết thúc phiên đo cũ, mở
+        // phiên mới. Phiên mới bắt đầu lại từ nguồn đúng cấu hình: bỏ trạng thái "nâng nguồn"
+        // của phiên trước, nếu không phiên "Tiết kiệm · Platform" có thể chạy GPS mà vẫn mang
+        // nhãn nguồn mạng. Nguồn rẻ vẫn không có vị trí thì bộ hẹn giờ sẽ nâng lại.
+        val band = TrackingPolicy.bandOf(batteryPercent)
+        val demo = demoMode()
+        if (ensureSession(mode, currentEngine.id, adaptive, band, demo)) {
+            boostSource = false
+            // Mốc thời gian đứng yên có thể đổi (bật/tắt chế độ demo): hẹn lại lần kiểm tra.
+            if (adaptive) scheduleStationaryCheck()
+        }
 
         val enabled = listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
             .filter { locationManager.isProviderEnabled(it) }
             .toSet()
-        var next = TrackingPolicy.resolve(mode, batteryPercent, enabled)
+        var next = TrackingPolicy.resolve(mode, batteryPercent, enabled, demo)
         if (isStationary) next = next.stationaryVariant(enabled)
         if (boostSource) {
             next = if (currentEngine.id == LocationEngine.FUSED) {
@@ -256,19 +336,42 @@ class TrackingService : Service() {
         publishPolicy(next)
     }
 
-    private fun ensureSession(mode: String, engineId: String, adaptive: Boolean) {
-        val key = "$mode|$engineId|$adaptive"
-        if (sessionId != null && sessionKey == key) return
+    /** Trả về true nếu vừa mở phiên mới. */
+    private fun ensureSession(
+        mode: String,
+        engineId: String,
+        adaptive: Boolean,
+        band: TrackingPolicy.BatteryBand,
+        demo: Boolean
+    ): Boolean {
+        val key = "$mode|$engineId|$adaptive|$band|$demo"
+        if (sessionId != null && sessionKey == key) return false
         endSession()
-        val id = SessionRecorder.start(this, mode, engineId, adaptive)
+        val id = SessionRecorder.start(this, mode, engineId, adaptive, band, demo)
         sessionId = id
         sessionKey = key
-        if (isStationary) stationarySince = System.currentTimeMillis()
+        val now = System.currentTimeMillis()
+        lastCheckpointAt = now
+        checkpointBattery = batteryPercent
+        if (isStationary) stationarySince = now
         prefs.edit().putLong(PREF_SESSION_ID, id).apply()
+        return true
+    }
+
+    /** Ghi mốc hoạt động của phiên, tối đa mỗi phút một lần (trừ khi mức pin đổi). */
+    private fun checkpointSession(force: Boolean = false) {
+        val id = sessionId ?: return
+        val now = System.currentTimeMillis()
+        if (!force && now - lastCheckpointAt < CHECKPOINT_INTERVAL_MS) return
+        lastCheckpointAt = now
+        checkpointBattery = batteryPercent
+        SessionRecorder.checkpoint(this, id)
     }
 
     private fun endSession() {
-        accountSourceTime()
+        // Nguồn vị trí có thể vẫn bật sang phiên sau (ví dụ chỉ đổi công tắc thích ứng):
+        // chốt thời gian cho phiên này nhưng giữ nguồn để phiên sau tiếp tục tính.
+        accountSourceTime(keepSource = true)
         val id = sessionId
         if (id != null && isStationary) {
             val now = System.currentTimeMillis()
@@ -281,13 +384,14 @@ class TrackingService : Service() {
     }
 
     /** Cộng thời gian nguồn vị trí hiện tại đã bật vào phiên (để so sánh thời gian bật GPS). */
-    private fun accountSourceTime() {
+    private fun accountSourceTime(keepSource: Boolean = false) {
         val id = sessionId
         val source = activeSource
+        val now = SystemClock.elapsedRealtime()
         if (id != null && source != null) {
-            SessionRecorder.addProviderTime(this, id, source, SystemClock.elapsedRealtime() - sourceSince)
+            SessionRecorder.addProviderTime(this, id, source, now - sourceSince)
         }
-        activeSource = null
+        if (keepSource) sourceSince = now else activeSource = null
     }
 
     private fun restartLocationUpdates(policy: TrackingPolicy) {
@@ -336,13 +440,13 @@ class TrackingService : Service() {
         if (cheapSource && !boostSource) {
             // Fused có thể gom vị trí tới maxUpdateDelay rồi mới giao: chờ thêm khoảng đó.
             val batchWait = if (currentEngine.id == LocationEngine.FUSED) policy.maxUpdateDelayMs + 15_000 else 0L
-            val timeout = maxOf(MIN_NO_FIX_TIMEOUT_MS, policy.intervalSeconds * 2_000, batchWait)
+            val timeout = maxOf(policy.timings.noFixTimeoutMs, policy.intervalSeconds * 2_000, batchWait)
             mainHandler.postDelayed(noFixFallback, timeout)
         }
 
         broadcastStatus(
             if (policy.stationary) {
-                "Đứng yên · kiểm tra mỗi ${policy.intervalSeconds / 60} phút"
+                "Đứng yên · kiểm tra mỗi ${durationText(policy.intervalSeconds)}"
             } else {
                 "${statusPrefix(policy)}Đang chờ tín hiệu ${sourceLabel(policy)}"
             }
@@ -352,6 +456,29 @@ class TrackingService : Service() {
     private fun onNewLocation(location: Location) {
         val current = policy ?: return
         val capturedAt = capturedAtOf(location)
+        // Vẫn tính là một lần lấy vị trí (tốn năng lượng định vị) dù có gửi hay không.
+        sessionId?.let { SessionRecorder.recordFix(this, it, location.provider, location.accuracy) }
+        checkpointSession()
+        if (!hasFix) {
+            hasFix = true
+            mainHandler.removeCallbacks(noFixFallback)
+            if (!current.stationary) {
+                broadcastStatus("${statusPrefix(current)}Đang theo dõi · ${sourceLabel(current)}")
+            }
+        }
+        broadcastLocation(location, "Vị trí hiện tại")
+
+        val wasStationary = isStationary
+        updateMotion(location, capturedAt) // ra khỏi bán kính thì thoát trạng thái đứng yên
+        if (wasStationary && isStationary) {
+            // Vị trí "nhịp tim" khi đứng yên chỉ dùng để phát hiện di chuyển: vẫn ở trong
+            // bán kính nên không xếp hàng gửi, tránh bật radio chỉ để gửi lại cùng một chỗ.
+            return
+        }
+        // Quỹ đạo giữ lại riêng (hàng đợi bị xoá sau khi gửi) để vẽ bản đồ phiên.
+        sessionId?.let {
+            database.addTrackPoint(it, location.latitude, location.longitude, location.accuracy, capturedAt)
+        }
         database.addLocation(
             location.latitude,
             location.longitude,
@@ -362,16 +489,6 @@ class TrackingService : Service() {
             sessionId,
             location.provider
         )
-        sessionId?.let { SessionRecorder.recordFix(this, it, location.provider, location.accuracy) }
-        if (!hasFix) {
-            hasFix = true
-            mainHandler.removeCallbacks(noFixFallback)
-            if (!current.stationary) {
-                broadcastStatus("${statusPrefix(current)}Đang theo dõi · ${sourceLabel(current)}")
-            }
-        }
-        broadcastLocation(location, "Vị trí hiện tại")
-        updateMotion(location, capturedAt)
         maybeUpload()
     }
 
@@ -412,18 +529,22 @@ class TrackingService : Service() {
     private fun scheduleStationaryCheck() {
         mainHandler.removeCallbacks(stationaryCheck)
         if (!adaptive || isStationary || anchor == null) return
-        val delay = (lastMoveAt + STATIONARY_AFTER_MS - System.currentTimeMillis()).coerceAtLeast(1_000L)
+        val delay = (lastMoveAt + stationaryAfterMs() - System.currentTimeMillis()).coerceAtLeast(1_000L)
         mainHandler.postDelayed(stationaryCheck, delay)
     }
 
     private fun checkStationary() {
         if (!isRunning || !adaptive || isStationary || anchor == null) return
-        if (System.currentTimeMillis() - lastMoveAt >= STATIONARY_AFTER_MS) {
+        if (System.currentTimeMillis() - lastMoveAt >= stationaryAfterMs()) {
             enterStationary()
         } else {
             scheduleStationaryCheck()
         }
     }
+
+    private fun stationaryAfterMs(): Long = TrackingPolicy.timingsOf(demoMode()).stationaryAfterMs
+
+    private fun demoMode(): Boolean = prefs.getBoolean(PREF_DEMO, false)
 
     private fun enterStationary() {
         isStationary = true
@@ -464,18 +585,44 @@ class TrackingService : Service() {
             val oldest = database.oldestCapturedAt()
             val now = System.currentTimeMillis()
             val latencyExpired = oldest != null && now - oldest >= current.maxLatencyMs
+            // Đang sạc: không cần tiết kiệm radio, gửi ngay để giảm độ trễ.
+            val flushNow = latencyExpired || plugged
+            val due = queued > 0 && (flushNow || queued >= current.batchSize)
+            val network = LocationUploader.currentNetwork(this)
+            waitingForNetwork = due && network == null
 
-            val inBackoff = now - lastUploadFailureAt < UPLOAD_FAILURE_BACKOFF_MS
-            if (queued > 0 && inBackoff) {
-                // Vừa gửi lỗi: không bật radio thử lại liên tục, WorkManager sẽ gửi khi có mạng.
+            if (waitingForNetwork) {
+                // Không có mạng: không thử gửi (chắc chắn lỗi, tốn CPU). NetworkCallback và
+                // WorkManager sẽ gửi ngay khi có mạng trở lại.
+                prefs.edit()
+                    .putInt(PREF_QUEUE, queued)
+                    .putString(PREF_SERVER_STATUS, "Không có mạng · $queued mẫu sẽ gửi khi có mạng")
+                    .apply()
+                UploadWorker.enqueue(this)
+            } else if (due && now < nextRetryAt) {
+                // Đang chờ sau lỗi: không bật radio thử lại, WorkManager gửi khi có mạng.
                 prefs.edit().putInt(PREF_QUEUE, queued).apply()
-            } else if (queued > 0 && (queued >= current.batchSize || latencyExpired)) {
-                val result = LocationUploader.upload(this, current.batchSize, flushAll = latencyExpired)
-                if (result.failed) {
-                    lastUploadFailureAt = System.currentTimeMillis()
-                    UploadWorker.enqueue(this)
-                } else {
-                    lastUploadFailureAt = 0L
+            } else if (due) {
+                // Giữ CPU thức trong lúc gửi: màn hình tắt thì CPU có thể ngủ giữa chừng request.
+                uploadWakeLock.acquire(UPLOAD_WAKELOCK_MS)
+                val result = try {
+                    LocationUploader.upload(this, current.batchSize, flushAll = flushNow)
+                } finally {
+                    if (uploadWakeLock.isHeld) uploadWakeLock.release()
+                }
+                when {
+                    !result.failed -> {
+                        consecutiveFailures = 0
+                        nextRetryAt = 0L
+                    }
+                    !result.retryable -> nextRetryAt = WAIT_FOR_CONFIG
+                    else -> {
+                        consecutiveFailures++
+                        val backoff = (current.timings.minRetryBackoffMs shl (consecutiveFailures - 1).coerceAtMost(4))
+                            .coerceAtMost(current.timings.maxRetryBackoffMs)
+                        nextRetryAt = System.currentTimeMillis() + backoff
+                        UploadWorker.enqueue(this)
+                    }
                 }
             } else if (queued > 0) {
                 prefs.edit()
@@ -487,16 +634,50 @@ class TrackingService : Service() {
         }
     }
 
+    /**
+     * Hẹn lần kiểm tra kế tiếp: lúc mẫu cũ nhất hết độ trễ tối đa, nhưng không sớm hơn
+     * lúc hết thời gian chờ sau lỗi. Nhờ vậy khi máy chủ lỗi, service không bị đánh thức
+     * mỗi giây; khi URL trống/sai thì không hẹn gì cho tới khi người dùng sửa URL.
+     * Gọi trên uploadExecutor.
+     */
     private fun scheduleLatencyCheck(current: TrackingPolicy) {
         val oldest = database.oldestCapturedAt()
+        val retryAt = nextRetryAt
+        val offline = waitingForNetwork
         mainHandler.post {
             mainHandler.removeCallbacks(latencyCheck)
-            if (oldest != null && isRunning) {
-                val delay = (oldest + current.maxLatencyMs - System.currentTimeMillis())
-                    .coerceAtLeast(1_000L)
+            if (oldest != null && isRunning && retryAt != WAIT_FOR_CONFIG && !offline) {
+                val dueAt = maxOf(oldest + current.maxLatencyMs, retryAt)
+                val delay = (dueAt - System.currentTimeMillis()).coerceAtLeast(1_000L)
                 mainHandler.postDelayed(latencyCheck, delay)
+                // Handler không chạy khi máy ở Doze (màn hình tắt lâu): đặt thêm alarm được
+                // phép đánh thức máy để phần còn lại vẫn được gửi gần đúng hạn.
+                if (delay >= ALARM_MIN_DELAY_MS) scheduleFlushAlarm(delay) else cancelFlushAlarm()
+            } else {
+                cancelFlushAlarm()
             }
         }
+    }
+
+    private fun flushIntent(): PendingIntent = PendingIntent.getBroadcast(
+        this, 2, Intent(this, FlushReceiver::class.java),
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+    )
+
+    /**
+     * setAndAllowWhileIdle: alarm không chính xác (không cần quyền exact alarm), vẫn được giao
+     * khi máy ở Doze, nhưng hệ thống có thể dồn lại tới vài phút để tiết kiệm pin.
+     */
+    private fun scheduleFlushAlarm(delayMs: Long) {
+        alarmManager.setAndAllowWhileIdle(
+            AlarmManager.ELAPSED_REALTIME_WAKEUP,
+            SystemClock.elapsedRealtime() + delayMs,
+            flushIntent()
+        )
+    }
+
+    private fun cancelFlushAlarm() {
+        alarmManager.cancel(flushIntent())
     }
 
     private fun publishPolicy(policy: TrackingPolicy) {
@@ -526,6 +707,7 @@ class TrackingService : Service() {
             .putBoolean(PREF_IS_TRACKING, false)
             .putBoolean(PREF_STATIONARY, false)
             .apply()
+        cancelFlushAlarm()
         // Phần còn lại trong hàng đợi được WorkManager gửi nốt khi có mạng.
         if (database.count() > 0) UploadWorker.enqueue(this)
         broadcastStatus("Đã dừng")
@@ -533,11 +715,16 @@ class TrackingService : Service() {
         stopSelf()
     }
 
+    private fun durationText(seconds: Long): String =
+        if (seconds < 60 || seconds % 60 != 0L) "$seconds giây" else "${seconds / 60} phút"
+
     private fun statusPrefix(policy: TrackingPolicy): String =
         if (policy.batteryBand == TrackingPolicy.BatteryBand.CRITICAL) "Pin yếu · " else ""
 
     private fun sourceLabel(policy: TrackingPolicy): String =
-        if (engine?.id == LocationEngine.FUSED) {
+        if (engine?.id == LocationEngine.REPLAY) {
+            "tuyến mô phỏng"
+        } else if (engine?.id == LocationEngine.FUSED) {
             when (policy.priority) {
                 TrackingPolicy.Priority.HIGH_ACCURACY -> "Fused (chính xác cao)"
                 TrackingPolicy.Priority.BALANCED -> "Fused (cân bằng)"

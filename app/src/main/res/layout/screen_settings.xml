@@ -199,6 +199,103 @@
                     android:layout_marginStart="8dp"
                     android:contentDescription="Thích ứng chuyển động" />
             </LinearLayout>
+
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:background="@color/eco_divider" />
+
+            <LinearLayout
+                android:id="@+id/demoRow"
+                android:background="?attr/selectableItemBackground"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:minHeight="64dp"
+                android:orientation="horizontal"
+                android:paddingStart="16dp"
+                android:paddingTop="12dp"
+                android:paddingEnd="12dp"
+                android:paddingBottom="12dp">
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:fontFamily="sans-serif-medium"
+                        android:text="Chế độ demo"
+                        android:textColor="@color/eco_text"
+                        android:textSize="15sp" />
+
+                    <TextView
+                        style="@style/Eco.Caption"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:text="Để trình diễn trong vài phút: lấy mẫu mỗi 5 giây, bỏ lọc khoảng cách, đứng yên 20 giây, nhịp tim 30 giây, độ trễ gửi ÷6. Nguồn vị trí và kích thước batch giữ nguyên. Phiên demo không đưa vào so sánh." />
+                </LinearLayout>
+
+                <com.google.android.material.materialswitch.MaterialSwitch
+                    android:id="@+id/demoSwitch"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="8dp"
+                    android:contentDescription="Chế độ demo" />
+            </LinearLayout>
+
+            <View
+                android:id="@+id/replayDivider"
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:background="@color/eco_divider" />
+
+            <LinearLayout
+                android:id="@+id/replayRow"
+                android:background="?attr/selectableItemBackground"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:minHeight="64dp"
+                android:orientation="horizontal"
+                android:paddingStart="16dp"
+                android:paddingTop="12dp"
+                android:paddingEnd="12dp"
+                android:paddingBottom="12dp">
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:fontFamily="sans-serif-medium"
+                        android:text="Tuyến mô phỏng"
+                        android:textColor="@color/eco_text"
+                        android:textSize="15sp" />
+
+                    <TextView
+                        style="@style/Eco.Caption"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:text="Phát lại tuyến mẫu (đi 90 giây, dừng 60 giây) qua đúng luồng xử lý thật, khi trong phòng không có GPS. Không tính vào số liệu đo." />
+                </LinearLayout>
+
+                <com.google.android.material.materialswitch.MaterialSwitch
+                    android:id="@+id/replaySwitch"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="8dp"
+                    android:contentDescription="Tuyến mô phỏng" />
+            </LinearLayout>
         </LinearLayout>
 
         <TextView

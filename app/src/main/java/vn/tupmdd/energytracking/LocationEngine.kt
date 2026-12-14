@@ -7,6 +7,7 @@ import android.location.LocationListener
 import android.location.LocationManager
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import com.google.android.gms.common.ConnectionResult
 import com.google.android.gms.common.GoogleApiAvailability
@@ -40,18 +41,19 @@ interface LocationEngine {
     companion object {
         const val PLATFORM = "platform"
         const val FUSED = "fused"
+        /** Tuyến mô phỏng, chỉ dùng trong chế độ demo (trong phòng không có GPS và vị trí về rất thưa). */
+        const val REPLAY = "replay"
 
         fun isFusedAvailable(context: Context): Boolean =
             GoogleApiAvailability.getInstance()
                 .isGooglePlayServicesAvailable(context) == ConnectionResult.SUCCESS
 
         /** Tạo engine theo cài đặt; nếu máy không có Google Play Services thì dùng Platform. */
-        fun create(context: Context, requested: String): LocationEngine =
-            if (requested == FUSED && isFusedAvailable(context)) {
-                FusedEngine(context)
-            } else {
-                PlatformEngine(context)
-            }
+        fun create(context: Context, requested: String): LocationEngine = when {
+            requested == REPLAY -> ReplayEngine()
+            requested == FUSED && isFusedAvailable(context) -> FusedEngine(context)
+            else -> PlatformEngine(context)
+        }
     }
 }
 
@@ -213,5 +215,86 @@ class FusedEngine(context: Context) : LocationEngine {
         const val TAG = "EcoTrackFused"
         const val WATCHDOG_SLACK_MS = 15_000L
         const val FLUSH_WAIT_MS = 15_000L
+    }
+}
+
+/**
+ * Phát lại một tuyến đường mẫu, CHỈ dùng trong chế độ demo: trong phòng học không có GPS và Android
+ * giới hạn quét Wi-Fi nên vị trí thật về khoảng 20 giây/lần, không đủ để trình diễn trong 5 phút.
+ *
+ * Vị trí mô phỏng đi vào đúng luồng xử lý thật (hàng đợi, gom batch, gửi, phát hiện đứng yên, quỹ
+ * đạo) với chu kỳ của chính sách hiện tại. Tuyến: vòng chữ nhật quanh một điểm cố định (Hồ Gươm,
+ * Hà Nội), đi 5 m/s trong 90 giây rồi dừng 60 giây, lặp lại; dừng đủ lâu để thấy trạng thái
+ * "Đứng yên". Không tốn năng lượng định vị nên phiên mô phỏng không dùng để so sánh.
+ */
+class ReplayEngine : LocationEngine {
+    override val id = LocationEngine.REPLAY
+    private val handler = Handler(Looper.getMainLooper())
+    private var tick: Runnable? = null
+
+    override fun start(policy: TrackingPolicy, onLocation: (Location) -> Unit): String {
+        stop()
+        val intervalMs = policy.intervalSeconds * 1000
+        val next = object : Runnable {
+            override fun run() {
+                onLocation(current())
+                handler.postDelayed(this, intervalMs)
+            }
+        }
+        tick = next
+        handler.postDelayed(next, 1_000L)
+        return LocationEngine.REPLAY
+    }
+
+    override fun stop() {
+        tick?.let { handler.removeCallbacks(it) }
+        tick = null
+    }
+
+    override fun lastKnown(policy: TrackingPolicy): Location? = null
+
+    companion object {
+        private const val CENTER_LAT = 21.0288
+        private const val CENTER_LON = 105.8525
+        private const val SPEED_MPS = 5.0
+        private const val MOVE_SECONDS = 90L
+        private const val STOP_SECONDS = 60L
+        /** Đỉnh vòng chữ nhật (mét, đông/bắc so với tâm). */
+        private val CORNERS = listOf(-200.0 to -120.0, 200.0 to -120.0, 200.0 to 120.0, -200.0 to 120.0)
+
+        /** Mốc bắt đầu tuyến, giữ qua các lần đăng ký lại (đổi chính sách) để tuyến không nhảy về đầu. */
+        private var startedAt = 0L
+
+        fun current(nowElapsed: Long = SystemClock.elapsedRealtime()): Location {
+            if (startedAt == 0L) startedAt = nowElapsed
+            val seconds = (nowElapsed - startedAt) / 1000
+            val cycle = MOVE_SECONDS + STOP_SECONDS
+            val moving = (seconds / cycle) * MOVE_SECONDS + minOf(seconds % cycle, MOVE_SECONDS)
+            val (east, north) = pointAt(moving * SPEED_MPS)
+            return Location(LocationEngine.REPLAY).apply {
+                latitude = CENTER_LAT + north / 111_320.0
+                longitude = CENTER_LON + east / (111_320.0 * kotlin.math.cos(Math.toRadians(CENTER_LAT)))
+                accuracy = 8f
+                speed = if (seconds % cycle < MOVE_SECONDS) SPEED_MPS.toFloat() else 0f
+                time = System.currentTimeMillis()
+                elapsedRealtimeNanos = SystemClock.elapsedRealtimeNanos()
+            }
+        }
+
+        /** Điểm cách đỉnh đầu tiên [distance] mét dọc theo vòng chữ nhật. */
+        private fun pointAt(distance: Double): Pair<Double, Double> {
+            val edges = CORNERS.indices.map { CORNERS[it] to CORNERS[(it + 1) % CORNERS.size] }
+            val perimeter = edges.sumOf { (a, b) -> kotlin.math.hypot(b.first - a.first, b.second - a.second) }
+            var left = distance % perimeter
+            for ((a, b) in edges) {
+                val length = kotlin.math.hypot(b.first - a.first, b.second - a.second)
+                if (left <= length) {
+                    val f = left / length
+                    return (a.first + (b.first - a.first) * f) to (a.second + (b.second - a.second) * f)
+                }
+                left -= length
+            }
+            return CORNERS[0]
+        }
     }
 }

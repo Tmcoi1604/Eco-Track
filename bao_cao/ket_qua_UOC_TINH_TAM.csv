@@ -1,0 +1,5 @@
+﻿trang_thai,cau_hinh,nguon_vi_tri,chu_ky_giay,khoang_cach_toi_thieu_m,batch,do_tre_gui_toi_da_giay,mau_moi_gio,lan_gui_moi_gio,giam_mau_so_voi_chi_tiet_pct,giam_lan_gui_so_voi_chi_tiet_pct,mAh_moi_gio,pct_pin_moi_gio,ghi_chu
+UOC_TINH - CHUA DO,Chi tiết (mốc),GPS,5,5,1,0,720,720,0,0,CHUA DO,CHUA DO,Mỗi mẫu gửi ngay
+UOC_TINH - CHUA DO,Cân bằng,GPS (Fused BALANCED),15,25,10,120,200,30,72.2,95.8,CHUA DO,CHUA DO,Lọc 25 m nên ~18 giây/mẫu; gửi theo độ trễ 2 phút
+UOC_TINH - CHUA DO,Tiết kiệm,Network (Fused LOW_POWER),30,50,25,300,100,12,86.1,98.3,CHUA DO,CHUA DO,Lọc 50 m nên ~36 giây/mẫu; gửi theo độ trễ 5 phút
+UOC_TINH - CHUA DO,Tiết kiệm + thích ứng,Network; đứng yên thì 5 phút/mẫu,30 (300 khi đứng yên),50,25,300,74,9,89.7,98.8,CHUA DO,CHUA DO,Giả định 30% thời gian đứng yên

@@ -303,20 +303,15 @@ class MainActivity : AppCompatActivity() {
         // Cấu hình + mô tả chế độ
         val fused = prefs.getString(TrackingService.PREF_ENGINE, LocationEngine.PLATFORM) == LocationEngine.FUSED
         val adaptive = prefs.getBoolean(TrackingService.PREF_ADAPTIVE, true)
+        val demo = prefs.getBoolean(TrackingService.PREF_DEMO, false)
+        val replay = demo && prefs.getBoolean(TrackingService.PREF_DEMO_REPLAY, false)
         findViewById<TextView>(R.id.configText).text =
-            (if (fused) "Fused" else "Platform") + " · " + when {
+            (if (demo) "DEMO · " else "") + (if (replay) "Mô phỏng" else if (fused) "Fused" else "Platform") + " · " + when {
                 mode == TrackingPolicy.MODE_PRECISION -> "không thích ứng"
                 adaptive -> "Thích ứng bật"
                 else -> "Thích ứng tắt"
             }
-        findViewById<TextView>(R.id.modeDescText).text = when (mode) {
-            TrackingPolicy.MODE_PRECISION ->
-                "${if (fused) "Fused chính xác cao" else "GPS"} mỗi 5 giây, cách 5 m · gửi ngay từng mẫu (mốc so sánh)"
-            TrackingPolicy.MODE_BALANCED ->
-                "${if (fused) "Fused cân bằng" else "GPS"} mỗi 15 giây, cách 25 m · batch 10 mẫu · trễ tối đa 2 phút"
-            else ->
-                "${if (fused) "Fused tiết kiệm" else "Wi-Fi/cell"} mỗi 30 giây, cách 50 m · batch 25 mẫu · trễ tối đa 5 phút"
-        }
+        findViewById<TextView>(R.id.modeDescText).text = modeDescription(mode, fused, demo)
 
         // Nút chính
         val button = findViewById<MaterialButton>(R.id.startStopButton)
@@ -335,6 +330,28 @@ class MainActivity : AppCompatActivity() {
         renderServerStatus()
     }
 
+    /** Mô tả chế độ lấy thẳng từ TrackingPolicy, để giao diện luôn khớp tham số thật. */
+    private fun modeDescription(mode: String, fused: Boolean, demo: Boolean): String {
+        val policy = TrackingPolicy.resolve(
+            mode, 100,
+            setOf(android.location.LocationManager.GPS_PROVIDER, android.location.LocationManager.NETWORK_PROVIDER),
+            demo
+        )
+        val source = if (fused) {
+            when (policy.priority) {
+                TrackingPolicy.Priority.HIGH_ACCURACY -> "Fused chính xác cao"
+                TrackingPolicy.Priority.BALANCED -> "Fused cân bằng"
+                TrackingPolicy.Priority.LOW_POWER -> "Fused tiết kiệm"
+            }
+        } else if (policy.provider == android.location.LocationManager.GPS_PROVIDER) "GPS" else "Wi-Fi/cell"
+        val head = "$source mỗi ${duration(policy.intervalSeconds.toInt())}, cách ${policy.minDistanceMeters.roundToInt()} m"
+        return if (policy.batchSize <= 1) {
+            "$head · gửi ngay từng mẫu (mốc so sánh)"
+        } else {
+            "$head · batch ${policy.batchSize} mẫu · trễ tối đa ${duration((policy.maxLatencyMs / 1000).toInt())}"
+        }
+    }
+
     private fun renderBattery(intent: Intent) {
         val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
         val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
@@ -347,7 +364,35 @@ class MainActivity : AppCompatActivity() {
         battery.contentDescription = "Pin ${battery.text}"
     }
 
+    /**
+     * Lần đầu bắt đầu theo dõi: giải thích dữ liệu nào được thu thập và gửi đi đâu, chỉ
+     * tiếp tục khi người dùng đồng ý (vị trí là dữ liệu cá nhân nhạy cảm).
+     */
     private fun requestPermissionsAndStart() {
+        if (prefs.getBoolean(PREF_PRIVACY_ACCEPTED, false)) {
+            requestPermissionsThenStart()
+            return
+        }
+        val server = prefs.getString(LocationUploader.PREF_SERVER_URL, "").orEmpty().ifBlank { "(chưa nhập)" }
+        val insecure = server.startsWith("http://")
+        com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+            .setTitle("Chia sẻ vị trí")
+            .setMessage(
+                "Khi đang theo dõi, Eco Track ghi vị trí của bạn (vĩ độ, kinh độ, sai số, độ cao, " +
+                    "tốc độ, thời điểm) kèm một mã thiết bị ngẫu nhiên, rồi gửi tới máy chủ:\n\n$server\n\n" +
+                    (if (insecure) "Kết nối này là HTTP không mã hoá: chỉ dùng trong mạng thử nghiệm.\n\n" else "") +
+                    "Ứng dụng không thu thập khi đã dừng theo dõi. Kết quả đo trên máy xoá được trong " +
+                    "Cài đặt → Xoá kết quả đo; dữ liệu đã gửi do máy chủ quản lý."
+            )
+            .setNegativeButton("Không đồng ý", null)
+            .setPositiveButton("Đồng ý") { _, _ ->
+                prefs.edit().putBoolean(PREF_PRIVACY_ACCEPTED, true).apply()
+                requestPermissionsThenStart()
+            }
+            .show()
+    }
+
+    private fun requestPermissionsThenStart() {
         val needed = mutableListOf<String>()
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
             != PackageManager.PERMISSION_GRANTED
@@ -414,6 +459,27 @@ class MainActivity : AppCompatActivity() {
             prefs.edit().putBoolean(TrackingService.PREF_ADAPTIVE, checked).apply()
         }
 
+        val demoSwitch = findViewById<MaterialSwitch>(R.id.demoSwitch)
+        demoSwitch.isChecked = prefs.getBoolean(TrackingService.PREF_DEMO, false)
+        findViewById<View>(R.id.demoRow).setOnClickListener { demoSwitch.toggle() }
+
+        val replaySwitch = findViewById<MaterialSwitch>(R.id.replaySwitch)
+        replaySwitch.isChecked = prefs.getBoolean(TrackingService.PREF_DEMO_REPLAY, false)
+        replaySwitch.setOnCheckedChangeListener { _, checked ->
+            prefs.edit().putBoolean(TrackingService.PREF_DEMO_REPLAY, checked).apply()
+        }
+        findViewById<View>(R.id.replayRow).setOnClickListener { replaySwitch.toggle() }
+        // Tuyến mô phỏng chỉ dùng được khi bật chế độ demo.
+        fun syncReplay(demoOn: Boolean) {
+            findViewById<View>(R.id.replayRow).visibility = if (demoOn) View.VISIBLE else View.GONE
+            findViewById<View>(R.id.replayDivider).visibility = if (demoOn) View.VISIBLE else View.GONE
+        }
+        syncReplay(demoSwitch.isChecked)
+        demoSwitch.setOnCheckedChangeListener { _, checked ->
+            prefs.edit().putBoolean(TrackingService.PREF_DEMO, checked).apply()
+            syncReplay(checked)
+        }
+
         // Chạm vào cả hàng (không chỉ công tắc) để bật/tắt: vùng chạm lớn hơn.
         findViewById<View>(R.id.fusedRow).setOnClickListener { if (fusedSwitch.isEnabled) fusedSwitch.toggle() }
         findViewById<View>(R.id.adaptiveRow).setOnClickListener { adaptiveSwitch.toggle() }
@@ -471,6 +537,7 @@ class MainActivity : AppCompatActivity() {
         private const val TAB_RESULTS = 1
         private const val STATE_TAB = "tab"
         private const val TICK_MS = 5_000L
+        private const val PREF_PRIVACY_ACCEPTED = "privacy_accepted"
         private const val DEFAULT_SERVER_URL = "http://10.0.2.2:8080/api/locations"
     }
 }

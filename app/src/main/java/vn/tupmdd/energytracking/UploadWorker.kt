@@ -20,7 +20,12 @@ class UploadWorker(context: Context, params: WorkerParameters) : Worker(context,
     override fun doWork(): Result {
         if (LocationDatabase.getInstance(applicationContext).count() == 0) return Result.success()
         val result = LocationUploader.upload(applicationContext, BATCH_SIZE, flushAll = true)
-        return if (result.failed) Result.retry() else Result.success()
+        return when {
+            !result.failed -> Result.success()
+            // URL trống/sai: thử lại không có ích; service lên lịch lại khi người dùng sửa URL.
+            !result.retryable -> Result.failure()
+            else -> Result.retry()
+        }
     }
 
     companion object {

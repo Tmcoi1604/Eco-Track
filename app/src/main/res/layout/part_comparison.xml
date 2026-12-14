@@ -1,0 +1,90 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- So một cấu hình (hoặc một phiên) với mốc Chi tiết: con số lớn, hai cục pin, giảm thêm, cái giá phải trả. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical">
+
+    <!-- Điểm nhấn: mức hao pin trước / sau -->
+    <LinearLayout
+        android:id="@+id/heroCard"
+        style="@style/Eco.Card"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical">
+
+        <TextView
+            android:id="@+id/heroDelta"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:fontFamily="sans-serif-condensed"
+            android:fontFeatureSettings="tnum"
+            android:includeFontPadding="false"
+            android:letterSpacing="-0.02"
+            android:textColor="@color/eco_accent"
+            android:textSize="64sp"
+            android:textStyle="bold"
+            tools:text="−42%" />
+
+        <TextView
+            android:id="@+id/heroCaption"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:textColor="@color/eco_text_secondary"
+            android:textSize="15sp"
+            tools:text="pin hao mỗi giờ so với Chi tiết" />
+
+        <FrameLayout
+            android:id="@+id/heroBars"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="20dp" />
+
+        <TextView
+            android:id="@+id/heroBasis"
+            style="@style/Eco.Caption"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            tools:text="Trung bình 3 phiên, tổng 45 phút. Chi tiết: 2 phiên, 30 phút." />
+
+        <TextView
+            android:id="@+id/heroNote"
+            style="@style/Eco.Caption"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:visibility="gone"
+            tools:text="Điện năng chưa đo được: cần phiên từ 10 phút trở lên và không cắm sạc." />
+    </LinearLayout>
+
+    <TextView
+        android:id="@+id/gainsTitle"
+        style="@style/Eco.SectionTitle"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="28dp"
+        android:text="Giảm thêm" />
+
+    <LinearLayout
+        android:id="@+id/gainsContainer"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical" />
+
+    <TextView
+        android:id="@+id/costsTitle"
+        style="@style/Eco.SectionTitle"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="28dp"
+        android:text="Cái giá phải trả" />
+
+    <LinearLayout
+        android:id="@+id/costsContainer"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical" />
+</LinearLayout>

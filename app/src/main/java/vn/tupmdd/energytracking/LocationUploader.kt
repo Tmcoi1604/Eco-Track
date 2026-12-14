@@ -1,6 +1,8 @@
 package vn.tupmdd.energytracking
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import java.net.HttpURLConnection
 import java.io.ByteArrayOutputStream
 import java.net.URL
@@ -27,11 +29,39 @@ object LocationUploader {
         return id
     }
 
-    data class Result(val sentBatches: Int, val sentSamples: Int, val error: String?) {
+    /**
+     * [retryable] = false khi lỗi không tự hết nếu chỉ thử lại (URL trống/sai, máy chủ trả 4xx):
+     * khi đó không thử lại định kỳ mà chờ người dùng sửa URL, tránh bật radio vô ích.
+     */
+    data class Result(
+        val sentBatches: Int,
+        val sentSamples: Int,
+        val error: String?,
+        val retryable: Boolean = true
+    ) {
         val failed: Boolean get() = error != null
     }
 
+    private class PostError(val message: String, val retryable: Boolean)
+
     private val lock = Any()
+
+    /**
+     * Loại mạng đang dùng: [SessionRecorder.NETWORK_WIFI] (Wi-Fi/Ethernet, rẻ về năng lượng),
+     * [SessionRecorder.NETWORK_CELLULAR] (radio di động, tốn "đuôi" năng lượng sau mỗi lần gửi),
+     * "other", hoặc null khi không có mạng.
+     */
+    fun currentNetwork(context: Context): String? {
+        val manager = context.getSystemService(ConnectivityManager::class.java) ?: return null
+        val caps = manager.getNetworkCapabilities(manager.activeNetwork) ?: return null
+        if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return null
+        return when {
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> SessionRecorder.NETWORK_WIFI
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> SessionRecorder.NETWORK_CELLULAR
+            else -> "other"
+        }
+    }
 
     /**
      * Gửi các batch đầy đủ [batchSize] mẫu. Khi [flushAll] = true thì gửi hết hàng
@@ -44,9 +74,15 @@ object LocationUploader {
         val size = batchSize.coerceAtLeast(1)
 
         if (url.isBlank()) {
-            return finish(context, Result(0, 0, "Hãy nhập URL máy chủ"))
+            return finish(context, Result(0, 0, "Hãy nhập URL máy chủ", retryable = false))
+        }
+        val validUrl = runCatching { URL(url) }.getOrNull()
+            ?.takeIf { it.protocol == "http" || it.protocol == "https" }
+        if (validUrl == null || validUrl.host.isNullOrBlank()) {
+            return finish(context, Result(0, 0, "URL máy chủ không hợp lệ", retryable = false))
         }
 
+        val network = currentNetwork(context)
         var batches = 0
         var samples = 0
         while (true) {
@@ -59,13 +95,13 @@ object LocationUploader {
             val raw = batch.json.toString().toByteArray(Charsets.UTF_8)
             // Nén gzip: JSON vị trí lặp lại nhiều tên trường nên nén rất tốt, giảm byte qua radio.
             val body = gzip(raw)
-            val error = post(url, body, deviceId(context))
+            val error = post(validUrl, body, deviceId(context))
             SessionRecorder.recordUpload(
                 context, batch, bytes = body.size.toLong(), rawBytes = raw.size.toLong(),
-                ok = error == null, sentAt = System.currentTimeMillis()
+                ok = error == null, sentAt = System.currentTimeMillis(), network = network
             )
             if (error != null) {
-                return finish(context, Result(batches, samples, error))
+                return finish(context, Result(batches, samples, error.message, error.retryable))
             }
             database.deleteIds(batch.ids)
             batches++
@@ -75,8 +111,8 @@ object LocationUploader {
         return finish(context, Result(batches, samples, null))
     }
 
-    private fun post(url: String, body: ByteArray, deviceId: String): String? = try {
-        val connection = URL(url).openConnection() as HttpURLConnection
+    private fun post(url: URL, body: ByteArray, deviceId: String): PostError? = try {
+        val connection = url.openConnection() as HttpURLConnection
         try {
             connection.requestMethod = "POST"
             connection.doOutput = true
@@ -88,12 +124,27 @@ object LocationUploader {
             connection.setFixedLengthStreamingMode(body.size)
             connection.outputStream.use { it.write(body) }
             val code = connection.responseCode
-            if (code in 200..299) null else "Máy chủ trả về lỗi HTTP $code"
+            when (code) {
+                in 200..299 -> null
+                // 4xx (trừ 408/429) là lỗi cấu hình, thử lại cũng không hết.
+                408, 429 -> PostError("Máy chủ trả về lỗi HTTP $code", retryable = true)
+                in 400..499 -> PostError("Máy chủ trả về lỗi HTTP $code, kiểm tra URL", retryable = false)
+                else -> PostError("Máy chủ trả về lỗi HTTP $code", retryable = true)
+            }
         } finally {
             connection.disconnect()
         }
+    } catch (exception: java.net.UnknownServiceException) {
+        // Network security config chặn HTTP thường (bản release): thử lại cũng không qua.
+        PostError("Máy chủ phải dùng HTTPS (HTTP thường bị chặn)", retryable = false)
+    } catch (exception: java.io.IOException) {
+        // Máy chủ tắt, sai địa chỉ, mất kết nối giữa chừng: câu báo ngắn, dễ đọc.
+        PostError("Gửi thất bại: không kết nối được máy chủ", retryable = true)
     } catch (exception: Exception) {
-        "Gửi thất bại: " + (exception.localizedMessage ?: exception.javaClass.simpleName)
+        PostError(
+            "Gửi thất bại: " + (exception.localizedMessage ?: exception.javaClass.simpleName),
+            retryable = true
+        )
     }
 
     private fun gzip(data: ByteArray): ByteArray {

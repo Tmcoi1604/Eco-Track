@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Chip chọn cấu hình ở tab Kết quả: đang chọn thì nền xanh nhạt, còn lại nền trắng. -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:color="@color/eco_accent_soft" android:state_checked="true" />
+    <item android:color="@color/eco_surface" />
+</selector>
