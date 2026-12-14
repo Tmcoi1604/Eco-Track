@@ -1,0 +1,5 @@
+﻿cau_hinh,thoi_gian_phut,mAh_tieu_thu,mAh_moi_gio,giam_mAh_so_voi_chi_tiet_pct,lan_gui_moi_gio,giam_lan_gui_pct,vi_tri_moi_gio,byte_gui_moi_gio,ty_le_thoi_gian_bat_gps_pct,ty_le_dung_yen_pct,sai_so_tb_m,do_tre_tb_giay
+Chi tiết (mốc),12.2,13,64.0,0.0,103.5,0.0,103.5,18111,100,0,15.0,0.1
+Cân bằng + thích ứng,10.0,19,114.0,-78.0,6.0,94.2,12.0,1020,83,17,12.1,120.1
+Tiết kiệm + thích ứng,15.9,9,33.9,47.0,3.8,96.4,7.5,607,0,1,15.8,510.9
+Tiết kiệm Fused + thích ứng,12.6,11,52.4,18.2,4.8,95.4,19.1,710,0,100,59.8,2.6

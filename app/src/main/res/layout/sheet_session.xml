@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Chi tiết một phiên đo: bản đồ, so với mốc Chi tiết (cùng khối với tab Kết quả), số liệu kỹ thuật thu gọn. -->
+<androidx.core.widget.NestedScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:background="@color/eco_bg">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:paddingStart="20dp"
+        android:paddingTop="24dp"
+        android:paddingEnd="20dp"
+        android:paddingBottom="28dp">
+
+        <TextView
+            android:id="@+id/sheetTitle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:textColor="@color/eco_text"
+            android:textSize="20sp"
+            android:textStyle="bold"
+            tools:text="Tiết kiệm Fused + thích ứng" />
+
+        <TextView
+            android:id="@+id/sheetMeta"
+            style="@style/Eco.Subtitle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:textSize="14sp"
+            tools:text="Phiên #12, 13/12 lúc 21:24, dài 15 phút" />
+
+        <TextView
+            android:id="@+id/sheetNote"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:background="@drawable/bg_note"
+            android:lineSpacingExtra="2sp"
+            android:paddingStart="14dp"
+            android:paddingTop="10dp"
+            android:paddingEnd="14dp"
+            android:paddingBottom="10dp"
+            android:textColor="@color/eco_amber"
+            android:textSize="13sp"
+            android:visibility="gone"
+            tools:text="Phiên demo: chỉ để xem, không đem so sánh." />
+
+        <FrameLayout
+            android:id="@+id/sheetTrack"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp" />
+
+        <include
+            android:id="@+id/sheetComparison"
+            layout="@layout/part_comparison"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp" />
+
+        <TextView
+            android:id="@+id/sheetTechToggle"
+            android:layout_width="wrap_content"
+            android:layout_height="48dp"
+            android:layout_marginTop="20dp"
+            android:background="?attr/selectableItemBackground"
+            android:fontFamily="sans-serif-medium"
+            android:gravity="center_vertical"
+            android:text="Xem số liệu kỹ thuật"
+            android:textColor="@color/eco_accent"
+            android:textSize="14sp" />
+
+        <TextView
+            android:id="@+id/sheetTech"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:lineSpacingExtra="3sp"
+            android:textColor="@color/eco_text_secondary"
+            android:textIsSelectable="true"
+            android:textSize="13sp"
+            android:visibility="gone" />
+    </LinearLayout>
+</androidx.core.widget.NestedScrollView>

@@ -1,0 +1,6 @@
+﻿cau_hinh,bo_dinh_vi,nguon_hoac_uu_tien_vi_tri,thich_ung,thoi_luong_phut,di_chuyen_phut,thoi_gian_dung_phut,toc_do_m_s,chu_ky_giay,khoang_cach_toi_thieu_m,batch,nguong_cho_gui_giay,gioi_han_gom_fused_giay,che_do_dung_yen_phut,so_lan_lay_vi_tri,mau_nhip_tim_khong_gui,mau_da_gui,request_thanh_cong,request_loi,request_moi_gio,mau_moi_request,sai_so_tb_m,do_tre_tb_giay,json_truoc_nen_byte,gzip_byte,ti_le_nen_lan,dung_luong_pin_mAh,dong_nen_mA,dong_dinh_vi_thuong_mA,dong_dinh_vi_dung_yen_mA,he_so_hao_pin_moi_request_mAh,mAh_moi_gio,pct_pin_moi_gio,giam_mAh_so_voi_moc_pct,giam_request_so_voi_moc_pct
+Chi tiết (mốc),Platform,GPS,0,60,45,15,1.5,5,5,1,0,0,0,540,0,540,540,0,540,1,6,0.8,84780,75600,1.12,4500,50,65,,0.04,136.6,3.04,0,0
+Cân bằng,Platform,GPS,0,60,45,15,1.5,15,25,10,120,0,0,90,0,90,19,0,19,4.74,8,62.1,13988,4435,3.15,4500,50,40,,0.04,90.8,2.02,33.5,96.5
+Tiết kiệm,Platform,Network (Wi-Fi/cell),0,60,45,15,1.5,30,50,25,300,0,0,45,0,45,8,0,8,5.63,35,156.8,6991,2045,3.42,4500,50,17,,0.04,67.3,1.5,50.7,98.5
+Tiết kiệm,Fused,LOW_POWER,0,60,45,15,1.5,30,50,25,300,150,0,45,0,45,9,0,9,5,30,174.1,6993,2160,3.24,4500,50,12,,0.04,62.4,1.39,54.3,98.3
+Tiết kiệm,Fused,LOW_POWER,1,60,45,15,1.5,30,50,25,300,150,12,47,2,45,9,0,9,5,30.9,174.1,6993,2160,3.24,4500,50,12,4,0.04,60.8,1.35,55.5,98.3

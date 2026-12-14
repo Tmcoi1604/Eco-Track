@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Màn Kết quả đo: biểu đồ số lần gửi theo cấu hình, cấu hình tốt nhất, phiên gần đây. -->
+<!-- Màn Kết quả: một cấu hình so với mốc Chi tiết (mức hao pin trước/sau), các chỉ số giảm được, cái giá phải trả, danh sách phiên. -->
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     xmlns:tools="http://schemas.android.com/tools"
@@ -35,7 +35,7 @@
                     style="@style/Eco.Title"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="Kết quả đo" />
+                    android:text="Kết quả" />
 
                 <TextView
                     android:id="@+id/resultsSubtitle"
@@ -74,197 +74,52 @@
             android:layout_height="wrap_content"
             android:orientation="vertical">
 
-            <!-- Biểu đồ số lần gửi mỗi giờ -->
-            <LinearLayout
-                style="@style/Eco.Card"
+            <!-- Chọn cấu hình đem so với mốc Chi tiết -->
+            <HorizontalScrollView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="20dp"
-                android:orientation="vertical">
-
-                <TextView
-                    style="@style/Eco.SectionTitle"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="Số lần gửi mỗi giờ" />
-
-                <TextView
-                    style="@style/Eco.Caption"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="2dp"
-                    android:text="Ít request hơn = radio mạng bật ít hơn" />
-
-                <LinearLayout
-                    android:id="@+id/barsContainer"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:orientation="vertical" />
-            </LinearLayout>
-
-            <!-- Cấu hình gửi ít nhất -->
-            <LinearLayout
-                android:id="@+id/bestCard"
-                style="@style/Eco.Card"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
+                android:layout_marginStart="-20dp"
                 android:layout_marginTop="16dp"
-                android:orientation="vertical">
+                android:layout_marginEnd="-20dp"
+                android:clipToPadding="false"
+                android:paddingStart="20dp"
+                android:paddingEnd="20dp"
+                android:scrollbars="none">
 
-                <LinearLayout
-                    android:layout_width="match_parent"
+                <com.google.android.material.chip.ChipGroup
+                    android:id="@+id/configChips"
+                    android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
+                    app:selectionRequired="true"
+                    app:singleLine="true"
+                    app:singleSelection="true" />
+            </HorizontalScrollView>
 
-                    <LinearLayout
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:orientation="vertical">
+            <TextView
+                android:id="@+id/baselineHint"
+                style="@style/Eco.Card"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:lineSpacingExtra="3sp"
+                android:textColor="@color/eco_amber"
+                android:textSize="14sp"
+                android:visibility="gone"
+                tools:text="Chạy thêm một phiên Chi tiết để có mốc so sánh." />
 
-                        <TextView
-                            android:id="@+id/bestTitle"
-                            style="@style/Eco.SectionTitle"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            tools:text="Cân bằng · Fused · thích ứng" />
-
-                        <TextView
-                            android:id="@+id/bestMeta"
-                            style="@style/Eco.Caption"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="2dp"
-                            tools:text="1 phiên · 16 phút" />
-                    </LinearLayout>
-
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="26dp"
-                        android:layout_marginStart="8dp"
-                        android:background="@drawable/bg_chip_live"
-                        android:fontFamily="sans-serif-medium"
-                        android:gravity="center"
-                        android:paddingStart="10dp"
-                        android:paddingEnd="10dp"
-                        android:text="Ít gửi nhất"
-                        android:textColor="@color/eco_accent_dark"
-                        android:textSize="12sp" />
-                </LinearLayout>
-
-                <GridLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="14dp"
-                    android:columnCount="2"
-                    android:useDefaultMargins="false">
-
-                    <LinearLayout
-                        style="@style/Eco.Tile"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_columnWeight="1"
-                        android:layout_marginEnd="4dp"
-                        android:layout_marginBottom="8dp">
-
-                        <TextView
-                            style="@style/Eco.TileLabel"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:text="Năng lượng" />
-
-                        <TextView
-                            android:id="@+id/bestEnergy"
-                            style="@style/Eco.TileValue"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="2dp"
-                            tools:text="-- mAh/h" />
-                    </LinearLayout>
-
-                    <LinearLayout
-                        style="@style/Eco.Tile"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_columnWeight="1"
-                        android:layout_marginStart="4dp"
-                        android:layout_marginBottom="8dp">
-
-                        <TextView
-                            style="@style/Eco.TileLabel"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:text="Mẫu / request" />
-
-                        <TextView
-                            android:id="@+id/bestPerRequest"
-                            style="@style/Eco.TileValue"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="2dp"
-                            tools:text="2,3" />
-                    </LinearLayout>
-
-                    <LinearLayout
-                        style="@style/Eco.Tile"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_columnWeight="1"
-                        android:layout_marginEnd="4dp">
-
-                        <TextView
-                            style="@style/Eco.TileLabel"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:text="Độ trễ TB" />
-
-                        <TextView
-                            android:id="@+id/bestLatency"
-                            style="@style/Eco.TileValue"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="2dp"
-                            tools:text="97 giây" />
-                    </LinearLayout>
-
-                    <LinearLayout
-                        style="@style/Eco.Tile"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_columnWeight="1"
-                        android:layout_marginStart="4dp">
-
-                        <TextView
-                            style="@style/Eco.TileLabel"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:text="Sai số TB" />
-
-                        <TextView
-                            android:id="@+id/bestAccuracy"
-                            style="@style/Eco.TileValue"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="2dp"
-                            tools:text="5,0 m" />
-                    </LinearLayout>
-                </GridLayout>
-
-                <TextView
-                    android:id="@+id/bestFooter"
-                    style="@style/Eco.Caption"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
-                    tools:text="Đứng yên 32% · Nén gzip 2,4× · GPS bật 0%" />
-            </LinearLayout>
+            <!-- Khối so sánh dùng chung với hộp chi tiết phiên -->
+            <include
+                android:id="@+id/comparison"
+                layout="@layout/part_comparison"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp" />
 
             <!-- Phiên gần đây -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="20dp"
+                android:layout_marginTop="28dp"
                 android:gravity="center_vertical"
                 android:orientation="horizontal">
 
@@ -273,7 +128,7 @@
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
-                    android:text="Phiên gần đây" />
+                    android:text="Các phiên đo" />
 
                 <TextView
                     android:id="@+id/showAllText"

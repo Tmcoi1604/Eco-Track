@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Chỉ bản debug: cho phép HTTP thường để gửi tới server.py chạy trên máy tính trong cùng Wi-Fi
+  (địa chỉ IP LAN thay đổi nên không liệt kê từng địa chỉ được). Bản release dùng file trong
+  src/main, chỉ cho HTTPS.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

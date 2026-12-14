@@ -8,7 +8,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 class LocationDatabase private constructor(context: Context) :
-    SQLiteOpenHelper(context, "eco_track.db", null, 3) {
+    SQLiteOpenHelper(context, "eco_track.db", null, 6) {
 
     companion object {
         @Volatile
@@ -31,6 +31,39 @@ class LocationDatabase private constructor(context: Context) :
             "raw_bytes INTEGER NOT NULL DEFAULT 0"
         )
 
+        /**
+         * Cột thêm ở phiên bản 4: mốc hoạt động cuối (đóng đúng phiên bị hệ thống tắt) và
+         * ngưỡng pin của phiên (đổi ngưỡng pin là đổi cấu hình nên mở phiên mới).
+         */
+        private val SESSION_COLUMNS_V4 = listOf(
+            "last_active_at INTEGER",
+            "battery_band TEXT NOT NULL DEFAULT 'NORMAL'"
+        )
+
+        /** Cột thêm ở phiên bản 5: phiên chạy ở chế độ demo (thời gian rút ngắn). */
+        private val SESSION_COLUMNS_V5 = listOf(
+            "demo INTEGER NOT NULL DEFAULT 0"
+        )
+
+        /**
+         * Cột thêm ở phiên bản 6: phiên có lúc cắm sạc (số liệu pin không dùng được) và số lần
+         * gửi theo loại mạng (Wi-Fi tốn ít năng lượng hơn mạng di động).
+         */
+        private val SESSION_COLUMNS_V6 = listOf(
+            "was_charging INTEGER NOT NULL DEFAULT 0",
+            "uploads_wifi INTEGER NOT NULL DEFAULT 0",
+            "uploads_cellular INTEGER NOT NULL DEFAULT 0"
+        )
+
+        /** Quỹ đạo của từng phiên (giữ lại sau khi gửi) để vẽ bản đồ. Thêm ở phiên bản 6. */
+        private const val CREATE_TRACK_POINTS =
+            "CREATE TABLE track_points (" +
+                "id INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER NOT NULL, " +
+                "latitude REAL NOT NULL, longitude REAL NOT NULL, accuracy REAL NOT NULL, " +
+                "captured_at INTEGER NOT NULL)"
+        private const val CREATE_TRACK_INDEX =
+            "CREATE INDEX idx_track_session ON track_points(session_id)"
+
         private val CREATE_SESSIONS =
             "CREATE TABLE sessions (" +
                 "id INTEGER PRIMARY KEY AUTOINCREMENT, " +
@@ -49,7 +82,7 @@ class LocationDatabase private constructor(context: Context) :
                 "bytes_sent INTEGER NOT NULL DEFAULT 0, " +
                 "samples_sent INTEGER NOT NULL DEFAULT 0, " +
                 "latency_sum_ms INTEGER NOT NULL DEFAULT 0" +
-                SESSION_COLUMNS_V3.joinToString("") { ", $it" } + ")"
+                (SESSION_COLUMNS_V3 + SESSION_COLUMNS_V4 + SESSION_COLUMNS_V5 + SESSION_COLUMNS_V6).joinToString("") { ", $it" } + ")"
 
     }
 
@@ -70,6 +103,8 @@ class LocationDatabase private constructor(context: Context) :
                 "captured_at INTEGER NOT NULL, session_id INTEGER, provider TEXT)"
         )
         db.execSQL(CREATE_SESSIONS)
+        db.execSQL(CREATE_TRACK_POINTS)
+        db.execSQL(CREATE_TRACK_INDEX)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -77,9 +112,24 @@ class LocationDatabase private constructor(context: Context) :
         if (oldVersion < 2) {
             db.execSQL("ALTER TABLE locations ADD COLUMN session_id INTEGER")
             db.execSQL("ALTER TABLE locations ADD COLUMN provider TEXT")
-            db.execSQL(CREATE_SESSIONS) // đã gồm sẵn các cột của phiên bản 3
-        } else if (oldVersion < 3) {
+            db.execSQL(CREATE_SESSIONS) // đã gồm sẵn các cột của phiên bản 3 đến 6
+            db.execSQL(CREATE_TRACK_POINTS)
+            db.execSQL(CREATE_TRACK_INDEX)
+            return
+        }
+        if (oldVersion < 3) {
             SESSION_COLUMNS_V3.forEach { db.execSQL("ALTER TABLE sessions ADD COLUMN $it") }
+        }
+        if (oldVersion < 4) {
+            SESSION_COLUMNS_V4.forEach { db.execSQL("ALTER TABLE sessions ADD COLUMN $it") }
+        }
+        if (oldVersion < 5) {
+            SESSION_COLUMNS_V5.forEach { db.execSQL("ALTER TABLE sessions ADD COLUMN $it") }
+        }
+        if (oldVersion < 6) {
+            SESSION_COLUMNS_V6.forEach { db.execSQL("ALTER TABLE sessions ADD COLUMN $it") }
+            db.execSQL(CREATE_TRACK_POINTS)
+            db.execSQL(CREATE_TRACK_INDEX)
         }
     }
 
@@ -104,6 +154,32 @@ class LocationDatabase private constructor(context: Context) :
             put("provider", provider)
         }
         writableDatabase.insert("locations", null, values)
+    }
+
+    /** Ghi một điểm quỹ đạo của phiên (giữ lại cả sau khi đã gửi lên máy chủ). */
+    fun addTrackPoint(sessionId: Long, latitude: Double, longitude: Double, accuracy: Float, capturedAt: Long) {
+        val values = ContentValues().apply {
+            put("session_id", sessionId)
+            put("latitude", latitude)
+            put("longitude", longitude)
+            put("accuracy", accuracy)
+            put("captured_at", capturedAt)
+        }
+        writableDatabase.insert("track_points", null, values)
+    }
+
+    data class TrackPoint(val latitude: Double, val longitude: Double, val accuracy: Float, val capturedAt: Long)
+
+    fun trackOf(sessionId: Long): List<TrackPoint> {
+        val points = mutableListOf<TrackPoint>()
+        readableDatabase.rawQuery(
+            "SELECT latitude, longitude, accuracy, captured_at FROM track_points " +
+                "WHERE session_id = ? ORDER BY captured_at, id",
+            arrayOf(sessionId.toString())
+        ).use { c ->
+            while (c.moveToNext()) points += TrackPoint(c.getDouble(0), c.getDouble(1), c.getFloat(2), c.getLong(3))
+        }
+        return points
     }
 
     fun count(): Int {

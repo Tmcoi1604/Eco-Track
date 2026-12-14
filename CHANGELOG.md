@@ -45,6 +45,75 @@ Các lỗi phát hiện và sửa trong quá trình làm:
   `waitForAccurateLocation`, và cộng thời gian gom vào hạn chờ trước khi nâng mức chính xác. Sau khi sửa,
   mẫu Fused · Cân bằng đến máy chủ trong vòng 2 phút.
 
+### Đợt sửa sau đánh giá (lỗi B1–B5)
+
+| # | Vấn đề | Cách sửa |
+|---|---|---|
+| B1 | Đang nghỉ sau lỗi gửi mà mẫu đã quá hạn thì hẹn giờ bị ép về 1 giây, lặp liên tục (chế độ Chi tiết và URL trống bị ngay) | Hẹn kiểm tra không sớm hơn hết thời gian chờ; chờ luỹ thừa 1→15 phút; lỗi cấu hình (URL trống/sai, 4xx) không tự thử lại, WorkManager trả `failure`; đổi URL thì thử lại sau 3 giây |
+| B2 | Phiên bị hệ thống tắt được đóng tại lúc mở lại app, kéo dài thời lượng | Ghi mốc `last_active_at` + mức pin mỗi phút (và khi % pin đổi); đóng phiên tại mốc này, chưa có mốc thì để trống pin cuối |
+| B3 | "Nâng nguồn" (boost) không reset khi đổi chế độ, phiên "Tiết kiệm · Platform" có thể chạy GPS | Reset boost mỗi khi mở phiên mới |
+| B4 | Pin tụt qua 20%/15% đổi cấu hình giữa phiên | Ngưỡng pin thuộc khoá phiên; cột `battery_band` (DB v4), nhãn cấu hình và CSV có ngưỡng pin |
+| B5 | Khi đứng yên vẫn gửi lẻ vị trí "nhịp tim" trùng chỗ (~12 request/giờ) | Nhịp tim còn trong bán kính không xếp hàng gửi |
+
+Thêm: thời gian bật nguồn vị trí được tính tiếp sang phiên mới khi đổi cấu hình mà không khởi động lại
+bộ định vị (trước đây phần này bị mất). DB lên phiên bản 4 (migration giữ dữ liệu).
+
+### Chế độ demo
+
+- Công tắc **Chế độ demo** trong Cài đặt: rút ngắn mốc thời gian (đứng yên 20 giây, nhịp tim 30 giây,
+  độ trễ gửi ÷6, nâng nguồn sau 15 giây, chờ sau lỗi 10 giây) để trình diễn trong khoảng 5 phút.
+- Các mốc thời gian gom vào `TrackingPolicy.Timings`; bật/tắt demo khi đang theo dõi mở phiên mới.
+- Phiên demo gắn nhãn, cột `demo` (DB v5), không đưa vào so sánh cấu hình.
+- Mô tả chế độ trên màn Theo dõi lấy thẳng từ `TrackingPolicy` (trước đây viết cứng, dễ lệch tham số).
+- Đã thử trên emulator: gửi batch sau 20 giây, chuyển "Đứng yên" sau ~20 giây không di chuyển, di
+  chuyển thì thoát đứng yên ở nhịp tim kế tiếp (≤ 30 giây).
+
+### Đợt bổ sung theo đánh giá (mục 1–6)
+
+| # | Nội dung | Thay đổi |
+|---|---|---|
+| 1 | Số liệu năng lượng gây hiểu lầm ("0,0 mAh/h") | Không đo được thì hiện lý do (có sạc, dưới 10 phút, bộ đếm không giảm); phiên có sạc gắn nhãn và loại khỏi so sánh; xếp hạng theo mAh/h khi có, đánh dấu ★ Pareto theo năng lượng–sai số–độ trễ |
+| 2 | Gửi không quan tâm loại mạng | Không mạng thì chờ mạng (không thử gửi); đang sạc thì gửi ngay; ghi số lần gửi qua Wi-Fi/di động |
+| 3 | Không có test | 15 unit test JVM cho `TrackingPolicy` và `SessionStats` |
+| 4 | Không thấy quỹ đạo | Bảng `track_points`; `TrackView` vẽ quỹ đạo trong chi tiết phiên |
+| 5 | HTTP thường cho toàn app, không hỏi ý người dùng | `network_security_config` (release chỉ HTTPS, debug cho LAN); màn đồng ý chia sẻ vị trí |
+| 6 | Hẹn giờ không chạy khi Doze | Alarm `setAndAllowWhileIdle` + `FlushReceiver`; partial wakelock khi gửi |
+
+DB lên phiên bản 6. Đã thử trên điện thoại Xiaomi (Android 15): nâng DB v5→v6, màn đồng ý, gửi ngay
+khi đang sạc (8 giây), gửi đúng hạn khi ép Doze sâu, chi tiết phiên hiện "không đo được (có cắm sạc)".
+Chưa thử trên máy thật: vẽ quỹ đạo nhiều điểm (cần di chuyển ngoài trời), nhánh mất mạng.
+
+### Chuẩn bị demo
+
+- Chế độ demo: chu kỳ lấy mẫu ≤ 5 giây, bỏ lọc khoảng cách; chờ thử lại tối đa 20 giây.
+- **Tuyến mô phỏng** (`ReplayEngine`, chỉ khi bật demo): trên điện thoại thật trong nhà, mọi nguồn vị
+  trí chỉ về khoảng 20 giây/lần, không đủ để trình diễn. Phiên mô phỏng gắn nhãn, không so sánh.
+- `demo/demo.ps1`: chuẩn bị demo một lệnh (adb reverse, cấu hình app, giả lập rút sạc, server riêng
+  `demo_server.db`), `-ServerOff`/`-ServerOn` cho cảnh mất máy chủ, `-Measure` để đo số liệu thật,
+  `-End` để trả lại trạng thái.
+- `demo/KICH_BAN_DEMO.md`: kịch bản 5 phút theo mốc đo khi diễn tập, checklist, quy trình đo, dự phòng,
+  câu hỏi thường gặp.
+- Lỗi kết nối hiển thị "không kết nối được máy chủ" thay cho thông báo kỹ thuật của OkHttp.
+- Đã diễn tập trên điện thoại: gom batch rồi gửi ~50 giây, tắt server thì giữ hàng đợi và báo lỗi một
+  lần, bật lại gửi hết trong 3 giây, "Đứng yên" ở giây ~110 và thoát ở giây ~173, bản đồ 34 điểm.
+- Chế độ máy bay không dùng để demo mất mạng được trên Xiaomi này (vẫn giữ Wi-Fi).
+
+### So sánh với mốc Chi tiết
+
+- `BaselineComparison` (logic thuần, 5 unit test): % thay đổi điện năng và số request, thời gian bật
+  GPS, sai số và độ trễ so với cấu hình Chi tiết; tốt lên xếp trước, xấu đi xếp sau "đổi lại".
+- Tab Kết quả: dòng so sánh dưới mỗi cấu hình và trong thẻ cấu hình tốt nhất; cấu hình Chi tiết ghi
+  "Mốc so sánh"; chưa có phiên Chi tiết thì nhắc chạy thêm.
+- Đã thử trên điện thoại với 2 phiên ngắn thật: "So với Chi tiết: request −79%, sai số −155 m · đổi
+  lại trễ +81 giây".
+
+### Thiết kế lại tab Kết quả
+
+- Bỏ biểu đồ request/giờ, thẻ "Ít gửi nhất", chú thích Pareto và các chuỗi số dài.
+- Chip chọn cấu hình; thẻ điểm nhấn: con số % lớn so với Chi tiết và hai cục pin trước/sau
+  (`BatteryPairView`); mục "Giảm thêm" / "Cái giá phải trả", mỗi dòng một con số thay đổi và hai thanh
+  mảnh (`ThinPairView`). Xanh = tốt lên, hổ phách = xấu đi. Thiếu dữ liệu thì hiện hướng dẫn đo.
+
 ---
 
 ## 2. Tính năng bổ sung
@@ -173,3 +242,7 @@ Toàn bộ trên Android Emulator (Pixel 6, API 34) và server chạy cục bộ
   thật theo quy trình trong README mục 3.3.
 - **Cảm biến significant motion**: emulator không có, chỉ mới kiểm tra đường thoát đứng yên bằng vị trí định kỳ.
 - **Nguồn mạng (Wi-Fi/cell) và Fused mức tiết kiệm/cân bằng**: emulator không giả lập được, cần điện thoại thật.
+- Ghi rõ "Trung bình N phiên, tổng X phút" (số liệu gộp mọi phiên cùng cấu hình, không phải lần gần nhất).
+- Chi tiết phiên thành bottom sheet cùng ngôn ngữ thiết kế: bản đồ (ẩn khi < 2 điểm), % so với trung
+  bình Chi tiết, giảm thêm / cái giá phải trả; số liệu kỹ thuật thu gọn. Khối so sánh tách thành
+  `part_comparison.xml` dùng chung. Bản đồ bỏ vòng sai số quá lớn (trước đây phủ kín khung).

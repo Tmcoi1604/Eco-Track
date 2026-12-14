@@ -10,3 +10,5 @@ app/build/
 
 # Dữ liệu máy chủ thử nghiệm
 eco_track_server.db
+
+demo_server.db
